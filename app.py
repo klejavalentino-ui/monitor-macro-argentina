@@ -1,3 +1,4 @@
+import io
 import streamlit as st
 import pandas as pd
 import requests
@@ -5,18 +6,22 @@ import urllib3
 import plotly.express as px
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
 st.set_page_config(page_title="Monitor Macro Argentina", layout="wide")
 st.title("Monitor de Inflación y Agregados Monetarios — Argentina")
 st.caption("Fuentes: INDEC (datos.gob.ar) y BCRA (API Pública v4.0)")
 
 # ------------------------------------------------------------------
-# 1. EXTRACCIÓN CON CACHÉ (no vuelve a llamar a la API en cada clic)
+# 1. EXTRACCIÓN CON CACHÉ (User-Agent + ID vigente del IPC)
 # ------------------------------------------------------------------
 @st.cache_data(ttl=3600)
 def cargar_ipc():
-    url = "https://apis.datos.gob.ar/series/api/series?ids=103.1_I2N_2016_M_19&format=csv"
-    df = pd.read_csv(url)
+    url = "https://apis.datos.gob.ar/series/api/series/"
+    params = {"ids": "145.3_INGNACNAL_DICI_M_15", "format": "csv"}
+    r = requests.get(url, params=params, headers=HEADERS, timeout=30)
+    r.raise_for_status()
+    df = pd.read_csv(io.StringIO(r.text))
     df.columns = ["fecha", "ipc"]
     df["fecha"] = pd.to_datetime(df["fecha"])
     df["var_mensual"] = df["ipc"].pct_change() * 100
@@ -26,7 +31,7 @@ def cargar_ipc():
 @st.cache_data(ttl=3600)
 def cargar_bcra(id_var=15, desde="2023-01-01", hasta="2026-12-31"):
     url = f"https://api.bcra.gob.ar/estadisticas/v4.0/monetarias/{id_var}?desde={desde}&hasta={hasta}&limit=3000"
-    r = requests.get(url, verify=False, timeout=25)
+    r = requests.get(url, headers=HEADERS, verify=False, timeout=25)
     r.raise_for_status()
     detalle = r.json()["results"][0]["detalle"]
     df = pd.DataFrame(detalle)
