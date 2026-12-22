@@ -9,6 +9,31 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
+# CSS editorial: centra el contenido simétricamente y alinea la barra de navegación superior
+st.markdown(
+    """
+    <style>
+        .stMainBlockContainer, .block-container {
+            max-width: 1180px !important;
+            margin-left: auto !important;
+            margin-right: auto !important;
+            padding-top: 1.4rem !important;
+            padding-left: 2rem !important;
+            padding-right: 2rem !important;
+            padding-bottom: 3rem !important;
+        }
+        [data-testid="stHeader"] {
+            background-color: #FFFFFF;
+            border-bottom: 1px solid #E5E7EB;
+        }
+        [data-testid="stNavSectionHeader"], [data-testid="stTopNav"] {
+            justify-content: center !important;
+        }
+    </style>
+    """,
+    unsafe_allow_html=True
+)
+
 # Inicializar rango por defecto en memoria compartida
 meses_disponibles = pd.date_range("2020-01-01", pd.Timestamp(HOY.year, HOY.month, 1), freq="MS").tolist()
 default_ini = pd.Timestamp(2024, 1, 1) if pd.Timestamp(2024, 1, 1) in meses_disponibles else meses_disponibles[0]
@@ -20,7 +45,7 @@ if "f_fin" not in st.session_state:
     st.session_state["f_fin"] = default_fin
 st.session_state["f_fin_limite"] = st.session_state["f_fin"] + pd.offsets.MonthEnd(0)
 
-# Navegación horizontal superior (7 áreas macroeconómicas, sin barra lateral izquierda)
+# Navegación horizontal superior (7 áreas macroeconómicas)
 paginas = [
     st.Page("views/inicio.py", title="Inicio", default=True),
     st.Page("views/inflacion.py", title="Inflación"),
@@ -36,8 +61,11 @@ try:
 except TypeError:
     pg = st.navigation(paginas)
 
-# Barrita minimalista superior de controles (reemplaza por completo a la barra lateral)
-col_sp, col_per, col_ref = st.columns([3.4, 1.4, 0.7])
+# Franja compacta y equilibrada de filtro temporal arriba del contenido centrado
+col_lbl, col_per, col_ref = st.columns([2.6, 1.5, 0.7], vertical_alignment="center")
+with col_lbl:
+    st.caption(f"Monitor Macroeconómico Argentina  ·  Corte seleccionado: **{fmt_mes_es(st.session_state['f_ini'])} – {fmt_mes_es(st.session_state['f_fin'])}**")
+
 with col_per:
     etq_rango = f"Período: {fmt_mes_es(st.session_state['f_ini'])} – {fmt_mes_es(st.session_state['f_fin'])}"
     with st.popover(etq_rango, use_container_width=True):
