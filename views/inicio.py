@@ -3,139 +3,136 @@ import pandas as pd
 import plotly.graph_objects as go
 
 from utils import (
-    AZUL, MARINO, TERRACOTA,
-    fmt_ar, fmt_mes_es, fmt_trim_es, obtener_rango_fechas, estilizar_fig,
-    cargar_ipc_general, cargar_emae_oficial, cargar_datos_gob,
-    cargar_bcra_serie, cargar_tc_mayorista, cargar_tasa_referencia_ult
+    AZUL, MARINO, TERRACOTA, VERDE, GRIS, HOY_STR,
+    fmt_ar, fmt_mes_es, obtener_rango_fechas, estilizar_fig,
+    cargar_ipc_general, cargar_emae_oficial,
+    cargar_tc_mayorista, cargar_bcra_serie, cargar_tasa_referencia_ult
 )
 
-st.header("Pulso Macroeconómico — Argentina")
-st.caption("Elaborado por Valentino Kleja  ·  Resumen ejecutivo en vivo con fuentes oficiales (INDEC, BCRA y MECON)")
+st.title("Monitor Macroeconómico de Argentina")
+st.caption("Tablero ejecutivo con datos oficiales en vivo de INDEC, BCRA y Ministerio de Economía")
 
 f_ini, f_fin_limite = obtener_rango_fechas()
 
-# --- Carga tolerante a fallos de indicadores cabecera ---
-df_ipc_ng, _ = cargar_ipc_general()
-df_emae = cargar_emae_oficial()
-df_tc_global, ult_tc = cargar_tc_mayorista()
-nom_tasa, ult_tasa, fecha_tasa = cargar_tasa_referencia_ult()
+# --- Carga aislada de indicadores clave ---
+try:
+    df_ipc_ng, _ = cargar_ipc_general()
+except Exception:
+    df_ipc_ng = pd.DataFrame()
 
 try:
-    df_res = cargar_bcra_serie(1, desde="2023-01-01")
-    ult_res = float(df_res.iloc[-1]["valor"]) if not df_res.empty else None
-    fecha_res = df_res.iloc[-1]["fecha"].strftime("%d/%m/%Y") if not df_res.empty else "—"
+    df_emae = cargar_emae_oficial()
 except Exception:
-    ult_res, fecha_res = None, "—"
+    df_emae = pd.DataFrame()
 
 try:
-    df_fis = cargar_datos_gob("452.2_RESULTADO_RIO_0_T_18_21,4.4_OGP_2004_T_17", start_date="2023-01-01")
-    df_fis.columns = ["fecha", "primario", "pbi_anual"]
-    df_fis = df_fis.dropna()
-    df_fis["prim_pbi"] = (df_fis["primario"] / df_fis["pbi_anual"]) * 100.0
-    ult_fis = df_fis.iloc[-1] if not df_fis.empty else None
+    df_tc, ult_tc = cargar_tc_mayorista()
 except Exception:
-    ult_fis = None
+    df_tc, ult_tc = pd.DataFrame(), None
 
-# --- Grilla ejecutiva de 6 KPIs ---
-r1c1, r1c2, r1c3 = st.columns(3)
+try:
+    df_res = cargar_bcra_serie(1, desde="2023-01-01", hasta=HOY_STR)
+except Exception:
+    df_res = pd.DataFrame()
 
-if not df_ipc_ng.empty:
-    u_ipc = df_ipc_ng.dropna(subset=["var_mensual"]).iloc[-1]
-    r1c1.metric(
-        f"Inflación Mensual ({fmt_mes_es(u_ipc['fecha'])})",
-        f"{fmt_ar(u_ipc['var_mensual'], 1)}%",
-        delta=f"Interanual: {fmt_ar(u_ipc['var_interanual'], 1)}%",
-        delta_color="off"
+try:
+    nom_tasa, ult_tasa, fecha_tasa = cargar_tasa_referencia_ult()
+except Exception:
+    nom_tasa, ult_tasa, fecha_tasa = "Tasa de Referencia", None, "—"
+
+# --- Fila 1: KPIs principales ---
+c1, c2, c3, c4 = st.columns(4)
+
+with c1:
+    if not df_ipc_ng.empty:
+        ult_ipc = df_ipc_ng.iloc[-1]
+        val_m = ult_ipc.get("var_mensual")
+        val_ia = ult_ipc.get("var_interanual")
+        st.metric(
+            f"Inflación IPC ({fmt_mes_es(ult_ipc['fecha'])})",
+            f"{fmt_ar(val_m, 1)}%" if pd.notna(val_m) else "—",
+            delta=f"Interanual: {fmt_ar(val_ia, 1)}%" if pd.notna(val_ia) else None
+        )
+    else:
+        st.metric("Inflación IPC", "—")
+
+with c2:
+    if not df_emae.empty:
+        ult_emae = df_emae.iloc[-1]
+        val_em = ult_emae.get("var_m_desest")
+        val_eia = ult_emae.get("var_ia")
+        st.metric(
+            f"Actividad EMAE ({fmt_mes_es(ult_emae['fecha'])})",
+            f"{fmt_ar(val_em, 1)}% m/m" if pd.notna(val_em) else "—",
+            delta=f"Interanual: {fmt_ar(val_eia, 1)}%" if pd.notna(val_eia) else None
+        )
+    else:
+        st.metric("Actividad EMAE", "—")
+
+with c3:
+    tc_val_str = f"${fmt_ar(ult_tc, 2)}" if isinstance(ult_tc, (int, float)) else "—"
+    fecha_tc = df_tc.iloc[-1]["fecha"].strftime("%d/%m/%Y") if not df_tc.empty else "—"
+    st.metric(
+        "Dólar Mayorista (Com. A 3500)",
+        tc_val_str,
+        delta=f"Al {fecha_tc}" if fecha_tc != "—" else None
     )
-else:
-    r1c1.metric("Inflación Mensual", "—")
 
-if not df_emae.empty:
-    u_emae = df_emae.dropna(subset=["var_m_desest"]).iloc[-1]
-    r1c2.metric(
-        f"Actividad EMAE ({fmt_mes_es(u_emae['fecha'])})",
-        f"{fmt_ar(u_emae['var_m_desest'], 1)}% m/m",
-        delta=f"Interanual: {fmt_ar(u_emae['var_ia'], 1)}%",
-        delta_color="off"
-    )
-else:
-    r1c2.metric("Actividad EMAE", "—")
+with c4:
+    if not df_res.empty:
+        ult_r = float(df_res.iloc[-1]["valor"])
+        fecha_r = df_res.iloc[-1]["fecha"].strftime("%d/%m/%Y")
+        st.metric(
+            "Reservas Brutas BCRA",
+            f"USD {fmt_ar(ult_r, 0)} M",
+            delta=f"Al {fecha_r}"
+        )
+    else:
+        st.metric("Reservas Brutas BCRA", "—")
 
-r1c3.metric(
-    "Tipo de Cambio Mayorista",
-    f"${fmt_ar(ult_tc, 2)}",
-    delta=df_tc_global.iloc[-1]["fecha"].strftime("Al %d/%m/%Y") if not df_tc_global.empty else None,
-    delta_color="off"
-)
+if ult_tasa is not None:
+    st.caption(f"Tasa de referencia vigente: **{nom_tasa}** — **{fmt_ar(ult_tasa, 2)}% TNA** (al {fecha_tasa}).")
 
-r2c1, r2c2, r2c3 = st.columns(3)
-
-r2c1.metric(
-    "Reservas Internacionales Brutas",
-    f"USD {fmt_ar(ult_res, 0)} mill." if ult_res is not None else "—",
-    delta=f"Al {fecha_res}",
-    delta_color="off"
-)
-
-r2c2.metric(
-    f"{nom_tasa} (TNA)",
-    f"{fmt_ar(ult_tasa, 1)}%" if ult_tasa is not None else "—",
-    delta=f"Al {fecha_tasa}" if ult_tasa is not None else "Sin dato diario",
-    delta_color="off"
-)
-
-if ult_fis is not None:
-    r2c3.metric(
-        f"Resultado Primario ({fmt_trim_es(ult_fis['fecha'])})",
-        f"{fmt_ar(ult_fis['prim_pbi'], 2)}% PBI",
-        delta="Aporte trimestral al PBI anual",
-        delta_color="off"
-    )
-else:
-    r2c3.metric("Resultado Primario", "—")
-
-# --- Panel comparativo: Inflación vs. EMAE con zoom real y tooltips a 2 decimales ---
 st.markdown("---")
-st.subheader("Panorama General: Desinflación y Nivel de Actividad")
 
+# --- Fila 2: Mini-gráficos de pulso macro ---
 col_g1, col_g2 = st.columns(2)
 
 with col_g1:
+    st.subheader("Evolución de la Inflación Mensual (IPC)")
     if not df_ipc_ng.empty:
-        ipc_f = df_ipc_ng[(df_ipc_ng["fecha"] >= f_ini) & (df_ipc_ng["fecha"] <= f_fin_limite)].dropna(subset=["var_mensual"])
+        ipc_f = df_ipc_ng[(df_ipc_ng["fecha"] >= f_ini) & (df_ipc_ng["fecha"] <= f_fin_limite)]
         if not ipc_f.empty:
-            fig_i = go.Figure()
-            fig_i.add_trace(go.Bar(x=ipc_f["fecha"], y=ipc_f["var_mensual"], name="IPC Mensual (%)", marker_color=AZUL))
-            fig_i.add_trace(go.Scatter(x=ipc_f["fecha"], y=ipc_f["mm3"], name="Media Móvil 3M (%)", line=dict(color=TERRACOTA, width=2.5)))
-            fig_i.update_layout(title="Trayectoria de Inflación Mensual (%)")
-            estilizar_fig(fig_i, titulo_x="Período (Mes/Año)", titulo_y="% mensual", dec_hover=2, altura=370)
-            st.plotly_chart(fig_i, use_container_width=True)
+            fig_ipc = go.Figure()
+            fig_ipc.add_trace(go.Bar(
+                x=ipc_f["fecha"], y=ipc_f["var_mensual"],
+                name="IPC mensual (%)", marker_color=TERRACOTA
+            ))
+            if "mm3" in ipc_f.columns:
+                fig_ipc.add_trace(go.Scatter(
+                    x=ipc_f["fecha"], y=ipc_f["mm3"],
+                    name="Media móvil 3M", line=dict(color=MARINO, width=2.2)
+                ))
+            fig_ipc = estilizar_fig(fig_ipc, titulo_x="Mes", titulo_y="% mensual", dec_hover=1, sufijo_y="%")
+            st.plotly_chart(fig_ipc, use_container_width=True)
+        else:
+            st.info("No hay datos de IPC para el rango seleccionado.")
+    else:
+        st.info("No se pudieron cargar los datos de IPC.")
 
 with col_g2:
+    st.subheader("Actividad Económica (EMAE Desestacionalizado)")
     if not df_emae.empty:
-        emae_f = df_emae[(df_emae["fecha"] >= f_ini) & (df_emae["fecha"] <= f_fin_limite)].dropna(subset=["desest"])
+        emae_f = df_emae[(df_emae["fecha"] >= f_ini) & (df_emae["fecha"] <= f_fin_limite)]
         if not emae_f.empty:
-            fig_a = go.Figure()
-            fig_a.add_trace(go.Scatter(
-                x=emae_f["fecha"], y=emae_f["desest"], name="EMAE Desestacionalizado",
-                mode="lines+markers", marker=dict(size=4),
-                line=dict(color=MARINO, width=2.6)
+            fig_em = go.Figure()
+            fig_em.add_trace(go.Scatter(
+                x=emae_f["fecha"], y=emae_f["desest"],
+                name="EMAE desestacionalizado", line=dict(color=AZUL, width=2.5)
             ))
-            if "tendencia" in emae_f.columns and emae_f["tendencia"].notna().any():
-                fig_a.add_trace(go.Scatter(
-                    x=emae_f["fecha"], y=emae_f["tendencia"], name="Tendencia-Ciclo",
-                    line=dict(color=TERRACOTA, width=2.0, dash="dash")
-                ))
-            fig_a.update_layout(title="Nivel de Actividad — EMAE Desestacionalizado (Base 2004=100)")
-            estilizar_fig(fig_a, titulo_x="Período (Mes/Año)", titulo_y="Índice (2004=100)", zoom_y=True, dec_hover=2, altura=370)
-            st.plotly_chart(fig_a, use_container_width=True)
-
-# --- Accesos directos ---
-st.markdown("---")
-st.subheader("Explorá las secciones del monitor")
-n1, n2, n3, n4, n5 = st.columns(5)
-n1.page_link("views/inflacion.py", label="Inflación y Precios")
-n2.page_link("views/actividad.py", label="Actividad y Empleo")
-n3.page_link("views/monetario.py", label="Monetario y BCRA")
-n4.page_link("views/externo.py", label="Sector Externo")
-n5.page_link("views/fiscal.py", label="Fiscal y Deuda")
+            fig_em = estilizar_fig(fig_em, titulo_x="Mes", titulo_y="Índice (2004=100)", zoom_y=True, dec_hover=1)
+            st.plotly_chart(fig_em, use_container_width=True)
+        else:
+            st.info("No hay datos de EMAE para el rango seleccionado.")
+    else:
+        st.info("No se pudieron cargar los datos de EMAE.")
