@@ -5,8 +5,8 @@ import plotly.express as px
 import plotly.graph_objects as go
 
 from utils import (
-    AZUL, MARINO, TERRACOTA, OCRE, VERDE, GRIS, BORDO,
-    norm, fmt_ar, fmt_mes_es, obtener_rango_fechas,
+    AZUL, MARINO, TERRACOTA, OCRE, VERDE, GRIS, BORDO, TEAL_OSCURO,
+    norm, fmt_ar, fmt_mes_es, obtener_rango_fechas, estilizar_fig,
     cargar_catalogo_bcra, buscar_id_bcra, cargar_bcra_serie,
     cargar_tc_mayorista, cargar_ipc_general, cargar_balance_bcra_oficial
 )
@@ -65,16 +65,16 @@ with tab_ag:
                 fig_ag = px.line(
                     ag_f[cols_sel].reset_index(), x="fecha", y=cols_sel,
                     title="Agregados Monetarios en Pesos — Promedio Mensual (Billones de ARS)",
-                    labels={"value": "Billones de ARS", "fecha": "Mes", "variable": "Agregado"},
                     color_discrete_sequence=[AZUL, OCRE, TERRACOTA]
                 )
+                estilizar_fig(fig_ag, titulo_x="Período (Mes/Año)", titulo_y="Billones de ARS", dec_hover=2)
             elif vista_ag == "Variación Interanual (%)":
                 fig_ag = px.line(
                     ag_ia_f[cols_sel].reset_index(), x="fecha", y=cols_sel,
                     title="Agregados Monetarios — Crecimiento Interanual (%)",
-                    labels={"value": "Variación interanual (%)", "fecha": "Mes", "variable": "Agregado"},
                     color_discrete_sequence=[AZUL, OCRE, TERRACOTA]
                 )
+                estilizar_fig(fig_ag, titulo_x="Período (Mes/Año)", titulo_y="% interanual", dec_hover=2)
             else:
                 ipc_idx = df_ipc_ng.set_index("fecha")["indice"] if not df_ipc_ng.empty else pd.Series(dtype=float)
                 ag_real = ag_f[cols_sel].div(ipc_idx, axis=0).dropna()
@@ -83,16 +83,15 @@ with tab_ag:
                     fig_ag = px.line(
                         ag_real.reset_index(), x="fecha", y=cols_sel,
                         title="Agregados Monetarios en Términos Reales (Base 100 al inicio del rango, aj. IPC)",
-                        labels={"value": "Índice Real (Base 100)", "fecha": "Mes", "variable": "Agregado"},
                         color_discrete_sequence=[AZUL, OCRE, TERRACOTA]
                     )
+                    estilizar_fig(fig_ag, titulo_x="Período (Mes/Año)", titulo_y="Índice Real (Base 100)", zoom_y=True, dec_hover=2)
                 else:
                     fig_ag = None
             if fig_ag is not None:
-                fig_ag.update_layout(hovermode="x unified")
                 st.plotly_chart(fig_ag, use_container_width=True)
 
-        # --- Bloque 2: Crédito al Sector Privado y Riesgo Crediticio ---
+        # --- Bloque 2: Crédito al Sector Privado ---
         st.markdown("---")
         st.subheader("2. Crédito al Sector Privado e Indicadores de Riesgo Crediticio")
 
@@ -127,21 +126,12 @@ with tab_ag:
                         cr_f["Real_Base100"] = (cr_f["Real_Base100"] / cr_f["Real_Base100"].dropna().iloc[0]) * 100.0
                         var_real_cr = cr_f["Real_Base100"].dropna().iloc[-1] - 100.0
                         st.metric("Préstamos en Pesos al Sector Privado", f"${fmt_ar(cr_f['Pesos_Bill'].iloc[-1], 2)} bill.", delta=f"{fmt_ar(var_real_cr, 1)}% real en el período")
-                        fig_cr1 = px.area(
-                            cr_f.reset_index(), x="fecha", y="Real_Base100",
-                            title="Crédito en Pesos al Sector Privado en Términos Reales (Base 100)",
-                            labels={"fecha": "Mes", "Real_Base100": "Índice Real (Base 100)"},
-                            color_discrete_sequence=[VERDE]
-                        )
+                        fig_cr1 = px.line(cr_f.reset_index(), x="fecha", y="Real_Base100", title="Crédito en Pesos en Términos Reales (Base 100)", color_discrete_sequence=[VERDE])
+                        estilizar_fig(fig_cr1, titulo_x="Período (Mes/Año)", titulo_y="Índice Real (Base 100)", zoom_y=True, dec_hover=2)
                     else:
                         st.metric("Préstamos en Pesos al Sector Privado", f"${fmt_ar(cr_f['Pesos_Bill'].iloc[-1], 2)} bill.")
-                        fig_cr1 = px.area(
-                            cr_f.reset_index(), x="fecha", y="Pesos_Bill",
-                            title="Préstamos en Pesos al Sector Privado (Billones ARS)",
-                            labels={"fecha": "Mes", "Pesos_Bill": "Billones ARS"},
-                            color_discrete_sequence=[VERDE]
-                        )
-                    fig_cr1.update_layout(hovermode="x unified")
+                        fig_cr1 = px.line(cr_f.reset_index(), x="fecha", y="Pesos_Bill", title="Préstamos en Pesos (Billones ARS)", color_discrete_sequence=[VERDE])
+                        estilizar_fig(fig_cr1, titulo_x="Período (Mes/Año)", titulo_y="Billones ARS", dec_hover=2)
                     st.plotly_chart(fig_cr1, use_container_width=True)
 
         with col_cr2:
@@ -151,47 +141,26 @@ with tab_ag:
                 cr_u_f = cr_u_m[(cr_u_m.index >= f_ini) & (cr_u_m.index <= f_fin_limite)]
                 if not cr_u_f.empty:
                     st.metric("Préstamos en Dólares al Sector Privado", f"USD {fmt_ar(cr_u_f.iloc[-1], 0)} mill.")
-                    fig_cr2 = px.area(
-                        cr_u_f.reset_index(), x="fecha", y="valor",
-                        title="Crédito en Dólares al Sector Privado (Millones de USD)",
-                        labels={"fecha": "Mes", "valor": "Millones de USD"},
-                        color_discrete_sequence=[MARINO]
-                    )
-                    fig_cr2.update_layout(hovermode="x unified")
+                    fig_cr2 = px.line(cr_u_f.reset_index(), x="fecha", y="valor", title="Crédito en Dólares al Sector Privado (Millones USD)", color_discrete_sequence=[MARINO])
+                    estilizar_fig(fig_cr2, titulo_x="Período (Mes/Año)", titulo_y="Millones de USD", zoom_y=True, dec_hover=2)
                     st.plotly_chart(fig_cr2, use_container_width=True)
 
-        id_mora, _ = buscar_id_bcra(cat_bcra, ["irregularidad|cartera irregular|morosidad"])
-        if id_mora:
-            s_mora = cargar_bcra_serie(id_mora, desde="2020-01-01")
-            mora_f = s_mora[(s_mora["fecha"] >= f_ini) & (s_mora["fecha"] <= f_fin_limite)]
-            if not mora_f.empty:
-                fig_mora = px.line(
-                    mora_f, x="fecha", y="valor",
-                    title="Irregularidad (Mora) del Crédito al Sector Privado (%)",
-                    labels={"fecha": "Fecha", "valor": "% de cartera irregular"},
-                    color_discrete_sequence=[TERRACOTA]
-                )
-                st.plotly_chart(fig_mora, use_container_width=True)
-        else:
-            id_pers, _ = buscar_id_bcra(cat_bcra, ["prestamos personales", "tasa|tna"], excluir=["tea", "dolares"], solo_diaria=True)
-            id_adel, _ = buscar_id_bcra(cat_bcra, ["adelantos en cuenta corriente", "tasa|tna"], excluir=["tea", "dolares"], solo_diaria=True)
-            if id_pers and id_adel:
-                s_p = cargar_bcra_serie(id_pers, desde="2020-01-01").set_index("fecha")["valor"].resample("MS").mean()
-                s_a = cargar_bcra_serie(id_adel, desde="2020-01-01").set_index("fecha")["valor"].resample("MS").mean()
-                df_sp = pd.DataFrame({"Préstamos Personales (TNA %)": s_p, "Adelantos a Empresas (TNA %)": s_a}).dropna()
-                df_sp["Brecha de Riesgo (p.p.)"] = df_sp["Préstamos Personales (TNA %)"] - df_sp["Adelantos a Empresas (TNA %)"]
-                sp_f = df_sp[(df_sp.index >= f_ini) & (df_sp.index <= f_fin_limite)].reset_index()
-                if not sp_f.empty:
-                    fig_sp = go.Figure()
-                    fig_sp.add_trace(go.Bar(x=sp_f["fecha"], y=sp_f["Brecha de Riesgo (p.p.)"], name="Brecha familias vs. empresas (p.p.)", marker_color=TERRACOTA, opacity=0.5))
-                    fig_sp.add_trace(go.Scatter(x=sp_f["fecha"], y=sp_f["Préstamos Personales (TNA %)"], name="Préstamos Personales (%)", line=dict(color=BORDO, width=2.2)))
-                    fig_sp.add_trace(go.Scatter(x=sp_f["fecha"], y=sp_f["Adelantos a Empresas (TNA %)"], name="Adelantos a Empresas (%)", line=dict(color=AZUL, width=2.2)))
-                    fig_sp.update_layout(
-                        title="Termómetro de Riesgo Crediticio: Préstamos Personales vs. Adelantos Comerciales",
-                        xaxis_title="Mes", yaxis_title="% / Puntos porcentuales", hovermode="x unified"
-                    )
-                    st.plotly_chart(fig_sp, use_container_width=True)
-                    st.caption("Una brecha más ancha entre préstamos personales y adelantos comerciales refleja mayor prima bancaria por riesgo de mora en consumo de familias.")
+        id_pers, _ = buscar_id_bcra(cat_bcra, ["prestamos personales", "tasa|tna"], excluir=["tea", "dolares"], solo_diaria=True)
+        id_adel, _ = buscar_id_bcra(cat_bcra, ["adelantos en cuenta corriente", "tasa|tna"], excluir=["tea", "dolares"], solo_diaria=True)
+        if id_pers and id_adel:
+            s_p = cargar_bcra_serie(id_pers, desde="2020-01-01").set_index("fecha")["valor"].resample("MS").mean()
+            s_a = cargar_bcra_serie(id_adel, desde="2020-01-01").set_index("fecha")["valor"].resample("MS").mean()
+            df_sp = pd.DataFrame({"Préstamos Personales (TNA %)": s_p, "Adelantos a Empresas (TNA %)": s_a}).dropna()
+            df_sp["Brecha de Riesgo (p.p.)"] = df_sp["Préstamos Personales (TNA %)"] - df_sp["Adelantos a Empresas (TNA %)"]
+            sp_f = df_sp[(df_sp.index >= f_ini) & (df_sp.index <= f_fin_limite)].reset_index()
+            if not sp_f.empty:
+                fig_sp = go.Figure()
+                fig_sp.add_trace(go.Bar(x=sp_f["fecha"], y=sp_f["Brecha de Riesgo (p.p.)"], name="Brecha familias vs. empresas (p.p.)", marker_color=TERRACOTA, opacity=0.45))
+                fig_sp.add_trace(go.Scatter(x=sp_f["fecha"], y=sp_f["Préstamos Personales (TNA %)"], name="Préstamos Personales (%)", line=dict(color=BORDO, width=2.2)))
+                fig_sp.add_trace(go.Scatter(x=sp_f["fecha"], y=sp_f["Adelantos a Empresas (TNA %)"], name="Adelantos a Empresas (%)", line=dict(color=AZUL, width=2.2)))
+                fig_sp.update_layout(title="Termómetro de Riesgo Crediticio: Préstamos Personales vs. Adelantos Comerciales")
+                estilizar_fig(fig_sp, titulo_x="Período (Mes/Año)", titulo_y="% / p.p.", dec_hover=2)
+                st.plotly_chart(fig_sp, use_container_width=True)
     except Exception:
         st.error("No se pudieron cargar los datos de agregados monetarios y crédito.")
 
@@ -229,22 +198,11 @@ with tab_bal:
                 k2.metric("Última fecha informada", ult_rn["fecha"].strftime("%d/%m/%Y"))
 
             fig_res = go.Figure()
-            fig_res.add_trace(go.Scatter(
-                x=rn_f["fecha"], y=rn_f["brutas"],
-                name="Reservas Brutas", line=dict(color=AZUL, width=2.5),
-                fill="tozeroy", fillcolor="rgba(43,91,108,0.12)"
-            ))
+            fig_res.add_trace(go.Scatter(x=rn_f["fecha"], y=rn_f["brutas"], name="Reservas Brutas", line=dict(color=AZUL, width=2.5)))
             if rn_f["netas_sin_encajes"].notna().any():
-                fig_res.add_trace(go.Scatter(
-                    x=rn_f["fecha"], y=rn_f["netas_sin_encajes"],
-                    name="Reservas Netas de Encajes Bancarios en USD",
-                    line=dict(color=TERRACOTA, width=2.5)
-                ))
-            fig_res.add_hline(y=0, line_dash="dot", line_color=GRIS)
-            fig_res.update_layout(
-                title="Evolución de las Reservas Internacionales del BCRA (Millones de USD)",
-                xaxis_title="Fecha", yaxis_title="Millones de USD", hovermode="x unified"
-            )
+                fig_res.add_trace(go.Scatter(x=rn_f["fecha"], y=rn_f["netas_sin_encajes"], name="Reservas Netas de Encajes USD", line=dict(color=TERRACOTA, width=2.5)))
+            fig_res.update_layout(title="Evolución de las Reservas Internacionales del BCRA (Millones de USD)")
+            estilizar_fig(fig_res, titulo_x="Período (Mes/Año)", titulo_y="Millones de USD", es_diaria=True, zoom_y=True, dec_hover=2)
             st.plotly_chart(fig_res, use_container_width=True)
 
             with st.expander("¿Cuál es la diferencia entre Reservas Brutas y Reservas Netas?"):
@@ -254,6 +212,7 @@ with tab_bal:
                     "- **Reservas Netas:** Al descontar encajes bancarios (y otras obligaciones externas de corto plazo como el swap con China o depósitos del Tesoro en USD según el balance semanal) se obtiene el poder de fuego propio del BCRA."
                 )
 
+        # --- BLOQUE 2: HOJA DE BALANCE DEL BCRA (ESCALA CORREGIDA + ETIQUETAS POR RUBRO) ---
         st.markdown("---")
         st.subheader("2. Hoja de Balance del BCRA — Activo, Pasivo y Patrimonio Neto")
 
@@ -269,26 +228,18 @@ with tab_bal:
             bal_f = df_bal[(df_bal[col_fb] >= f_ini) & (df_bal[col_fb] <= f_fin_limite)]
             fila_bal = bal_f.iloc[-1] if not bal_f.empty else df_bal.iloc[-1]
             fecha_bal = fila_bal[col_fb]
-            cols_norm = {c: norm(c) for c in df_bal.columns[1:]}
 
-            def _buscar_col(palabras, excluir=None):
-                for c, cn in cols_norm.items():
-                    if all(p in cn for p in palabras):
-                        if not excluir or not any(e in cn for e in excluir):
-                            return c
-                return None
-
-            c_tot_act = _buscar_col(["total", "activo"]) or _buscar_col(["activo_total"])
-            c_tot_pas = _buscar_col(["total", "pasivo"]) or _buscar_col(["pasivo_total"])
-            c_pn = _buscar_col(["patrimonio", "neto"])
-            c_res_b = _buscar_col(["reservas", "internacionales"])
-            c_tit_b = _buscar_col(["titulos", "publicos"])
-            c_ade_b = _buscar_col(["adelantos", "transitorios"])
-            c_bm_b = _buscar_col(["base", "monetaria"])
-            c_dep_g = _buscar_col(["depositos", "gobierno"])
-
-            val_ref = float(fila_bal[c_tot_act]) if (c_tot_act and pd.notna(fila_bal[c_tot_act])) else 0.0
-            divisor_bill = 1e9 if val_ref > 1e9 else (1e6 if val_ref > 1e5 else 1.0)
+            # Detectar escala real usando el máximo valor numérico de toda la fila (evita el bug de 0)
+            vals_num_fila = [abs(float(fila_bal[c])) for c in df_bal.columns[1:] if pd.notna(fila_bal[c])]
+            max_fila = max(vals_num_fila) if vals_num_fila else 1.0
+            if max_fila > 1e12:
+                divisor_bill = 1e12  # en pesos -> billones ARS
+            elif max_fila > 1e9:
+                divisor_bill = 1e9   # en miles de pesos -> billones ARS (estándar datos.gob.ar)
+            elif max_fila > 1e6:
+                divisor_bill = 1e6   # en millones de pesos -> billones ARS
+            else:
+                divisor_bill = 1.0
 
             if not df_tc_global.empty:
                 tc_bal_df = df_tc_global[df_tc_global["fecha"] <= fecha_bal]
@@ -296,28 +247,82 @@ with tab_bal:
             else:
                 tc_bal = ult_tc_global
 
-            def _val_bal(col_name):
+            cols_norm = {c: norm(c) for c in df_bal.columns[1:]}
+
+            def _buscar_col_b(patrones, excluir=None):
+                for c, cn in cols_norm.items():
+                    if all(re.search(p, cn) for p in patrones):
+                        if not excluir or not any(re.search(e, cn) for e in excluir):
+                            return c
+                return None
+
+            def _val_b(col_name):
                 if not col_name or pd.isna(fila_bal[col_name]):
                     return 0.0
                 v_bill_ars = float(fila_bal[col_name]) / divisor_bill
                 return ((v_bill_ars * 1e6) / tc_bal) if "Dólares" in moneda_bal else v_bill_ars
 
-            tot_act = _val_bal(c_tot_act)
-            tot_pas = _val_bal(c_tot_pas)
-            pat_neto = _val_bal(c_pn) if c_pn else (tot_act - tot_pas)
+            # Partidas del ACTIVO
+            c_res = _buscar_col_b(["reservas|oro_divisas|activos_externos"], excluir=["pasivo", "oblig"])
+            c_tit = _buscar_col_b(["titulos_publicos|titulos.*gob"], excluir=["emitidos", "bcra"])
+            c_ade = _buscar_col_b(["adelantos_transitorios|credito.*publico"])
+            c_csf = _buscar_col_b(["credito.*financier|entidades_financieras"], excluir=["depositos", "pasivo"])
+            c_oac = _buscar_col_b(["otros_activos"])
+            c_tact = _buscar_col_b([r"(^activo$|total.*activo|activo_total)"], excluir=["otros", "externo"])
 
-            res_v = _val_bal(c_res_b)
-            tit_v = _val_bal(c_tit_b)
-            ade_v = _val_bal(c_ade_b)
-            otros_act_v = max(tot_act - (res_v + tit_v + ade_v), 0.0)
+            # Partidas del PASIVO
+            c_bm = _buscar_col_b(["base_monetaria"])
+            c_dg = _buscar_col_b(["depositos.*gobierno|cuentas.*gobierno"])
+            c_dme = _buscar_col_b(["depositos.*extranjera|cuentas.*extranjera"])
+            c_tbc = _buscar_col_b(["titulos.*bcra|leliq|pases|lebac|bopreal"])
+            c_org = _buscar_col_b(["obligaciones.*organismos"])
+            c_opa = _buscar_col_b(["otros_pasivos"])
+            c_tpas = _buscar_col_b([r"(^pasivo$|total.*pasivo|pasivo_total)"], excluir=["otros", "monetarios"])
+            c_pn = _buscar_col_b(["patrimonio_neto"])
 
-            bm_v = _val_bal(c_bm_b)
-            dep_g_v = _val_bal(c_dep_g)
-            otros_pas_v = max(tot_pas - (bm_v + dep_g_v), 0.0)
+            act_partidas = [
+                ("Reservas Internacionales", _val_b(c_res), AZUL),
+                ("Títulos Públicos", _val_b(c_tit), MARINO),
+                ("Adelantos Transitorios", _val_b(c_ade), OCRE),
+                ("Créditos al Sist. Financiero", _val_b(c_csf), "#457B9D"),
+                ("Otros Activos", _val_b(c_oac), GRIS),
+            ]
+            suma_act = sum(v for _, v, _ in act_partidas)
+            tot_act = _val_b(c_tact)
+            if tot_act < suma_act * 0.95:
+                tot_act = suma_act
+            elif tot_act > suma_act * 1.01:
+                act_partidas.append(("Resto de Activos", tot_act - suma_act, "#94A3B8"))
+
+            pas_partidas = [
+                ("Base Monetaria", _val_b(c_bm), TERRACOTA),
+                ("Depósitos del Gobierno", _val_b(c_dg), VERDE),
+                ("Cuentas / Encajes en USD", _val_b(c_dme), "#4C956C"),
+                ("Títulos / Pases del BCRA", _val_b(c_tbc), "#B56576"),
+                ("Oblig. con Organismos", _val_b(c_org), "#6D597A"),
+                ("Otros Pasivos", _val_b(c_opa), BORDO),
+            ]
+            suma_pas = sum(v for _, v, _ in pas_partidas)
+            tot_pas = _val_b(c_tpas)
+            if tot_pas < suma_pas * 0.95:
+                tot_pas = suma_pas
+            elif tot_pas > suma_pas * 1.01:
+                pas_partidas.append(("Resto de Pasivos", tot_pas - suma_pas, "#A44A3F"))
+
+            pat_neto = _val_b(c_pn)
+            if pat_neto == 0.0 and (tot_act > 0 or tot_pas > 0):
+                pat_neto = tot_act - tot_pas
+            # Reconciliación contable si faltó el total activo o total pasivo en el CSV
+            if tot_act == 0.0 and tot_pas > 0 and pat_neto != 0:
+                tot_act = tot_pas + pat_neto
+                act_partidas = [("Activos Totales (Neto Contable)", tot_act, AZUL)]
+            elif tot_pas == 0.0 and tot_act > 0 and pat_neto != 0:
+                tot_pas = tot_act - pat_neto
+                pas_partidas = [("Pasivos Totales", tot_pas, TERRACOTA)]
 
             sufijo = "mill. USD" if "Dólares" in moneda_bal else "bill. ARS"
             prefijo = "USD " if "Dólares" in moneda_bal else "$"
-            dec_b = 0 if "Dólares" in moneda_bal else 1
+            dec_b = 0 if "Dólares" in moneda_bal else 2
 
             b1, b2, b3, b4 = st.columns(4)
             b1.metric("Total Activo", f"{prefijo}{fmt_ar(tot_act, dec_b)} {sufijo}")
@@ -326,45 +331,46 @@ with tab_bal:
             b4.metric("Cierre contable", fmt_mes_es(fecha_bal))
 
             fig_bal = go.Figure()
-            for nom, val, col in [
-                ("Reservas Internacionales", res_v, AZUL),
-                ("Títulos Públicos", tit_v, MARINO),
-                ("Adelantos Transitorios", ade_v, OCRE),
-                ("Otros Activos", otros_act_v, GRIS),
-            ]:
-                if val > 0:
+            for nom, val, col in act_partidas:
+                if val > 0.01:
+                    etiq = f"{nom}: {prefijo}{fmt_ar(val, dec_b)}" if val >= tot_act * 0.07 else ""
                     fig_bal.add_trace(go.Bar(
                         x=["ACTIVO"], y=[val], name=nom, marker_color=col,
-                        text=f"{prefijo}{fmt_ar(val, dec_b)}" if val > tot_act * 0.06 else "",
-                        textposition="inside"
+                        text=etiq, textposition="inside", insidetextanchor="middle"
                     ))
 
-            for nom, val, col in [
-                ("Base Monetaria", bm_v, TERRACOTA),
-                ("Depósitos del Gobierno", dep_g_v, VERDE),
-                ("Otros Pasivos (Encajes ME, Swap, Obligaciones)", otros_pas_v, BORDO),
-            ]:
-                if val > 0:
+            for nom, val, col in pas_partidas:
+                if val > 0.01:
+                    etiq = f"{nom}: {prefijo}{fmt_ar(val, dec_b)}" if val >= tot_pas * 0.07 else ""
                     fig_bal.add_trace(go.Bar(
                         x=["PASIVO"], y=[val], name=nom, marker_color=col,
-                        text=f"{prefijo}{fmt_ar(val, dec_b)}" if val > tot_pas * 0.06 else "",
-                        textposition="inside"
+                        text=etiq, textposition="inside", insidetextanchor="middle"
                     ))
 
             fig_bal.add_trace(go.Bar(
                 x=["PATRIMONIO NETO"], y=[pat_neto], name="Patrimonio Neto (Activo − Pasivo)",
-                marker_color="#0F766E" if pat_neto >= 0 else "#991B1B",
-                text=f"{prefijo}{fmt_ar(pat_neto, dec_b)}", textposition="outside"
+                marker_color=TEAL_OSCURO if pat_neto >= 0 else "#991B1B",
+                text=f"PN: {prefijo}{fmt_ar(pat_neto, dec_b)}", textposition="outside"
             ))
 
             fig_bal.update_layout(
                 barmode="stack",
                 title=f"Hoja de Balance del BCRA al {fmt_mes_es(fecha_bal)} ({moneda_bal})",
-                yaxis_title=moneda_bal,
-                legend=dict(orientation="h", yanchor="top", y=-0.18),
-                height=500
+                legend=dict(orientation="h", yanchor="top", y=-0.15)
             )
+            estilizar_fig(fig_bal, titulo_x="Bloque Contable", titulo_y=moneda_bal, es_fecha=False, dec_hover=2, altura=520)
             st.plotly_chart(fig_bal, use_container_width=True)
+
+            # Tabla contable desglosada debajo del gráfico
+            filas_tbl = []
+            for nom, val, _ in act_partidas:
+                if val > 0.01:
+                    filas_tbl.append({"Bloque": "Activo", "Cuenta": nom, f"Monto ({sufijo})": round(val, dec_b), "% del Bloque": round(val / tot_act * 100, 1) if tot_act else 0.0})
+            for nom, val, _ in pas_partidas:
+                if val > 0.01:
+                    filas_tbl.append({"Bloque": "Pasivo", "Cuenta": nom, f"Monto ({sufijo})": round(val, dec_b), "% del Bloque": round(val / tot_pas * 100, 1) if tot_pas else 0.0})
+            filas_tbl.append({"Bloque": "Patrimonio Neto", "Cuenta": "Patrimonio Neto (Activo − Pasivo)", f"Monto ({sufijo})": round(pat_neto, dec_b), "% del Bloque": 100.0})
+            st.dataframe(pd.DataFrame(filas_tbl), use_container_width=True, hide_index=True)
 
             with st.expander("¿Qué significa cada cuenta del Balance del BCRA?"):
                 st.markdown(
@@ -372,13 +378,13 @@ with tab_bal:
                     "- **Reservas Internacionales:** Dólares, oro, divisas y colocaciones externas.\n"
                     "- **Títulos Públicos:** Bonos y letras del Estado Nacional en cartera del BCRA (incluyendo Letras Intransferibles).\n"
                     "- **Adelantos Transitorios:** Préstamos directos otorgados históricamente al Tesoro Nacional.\n"
-                    "- **Otros Activos:** Aportes a organismos internacionales y créditos al sistema financiero.\n\n"
+                    "- **Créditos al Sistema Financiero y Otros Activos:** Asistencias a bancos y aportes a organismos internacionales.\n\n"
                     "**PASIVO (lo que el BCRA debe):**\n"
                     "- **Base Monetaria:** Billetes y monedas en circulación más los pesos depositados por los bancos en el BCRA.\n"
                     "- **Depósitos del Gobierno:** Pesos y dólares guardados por el Tesoro Nacional en sus cuentas dentro del BCRA.\n"
-                    "- **Otros Pasivos:** Encajes bancarios en dólares, acuerdos de intercambio de monedas (swap), BOPREAL y obligaciones con organismos.\n\n"
+                    "- **Cuentas/Encajes en USD, Títulos del BCRA y Otros Pasivos:** Encajes bancarios en dólares, swap con China, BOPREAL y obligaciones externas.\n\n"
                     "**PATRIMONIO NETO (Activo − Pasivo):**\n"
-                    "- Integra el capital del Banco Central, sus reservas contables y los resultados acumulados. Aunque un banco central puede operar con patrimonio neto bajo o negativo porque emite moneda local, un activo más líquido y sólido frente a sus pasivos fortalece la credibilidad monetaria."
+                    "- Capital del Banco Central, reservas contables y resultados acumulados. Cuanto más líquido y sólido es el Activo frente al Pasivo, mayor es la credibilidad monetaria."
                 )
         else:
             st.info("El archivo oficial del Estado Resumido del BCRA no respondió en este momento.")
@@ -388,27 +394,23 @@ with tab_bal:
 # ==================== SUBSECCIÓN 3: TASAS DE INTERÉS ====================
 with tab_tasas:
     try:
-        id_tpm, _ = buscar_id_bcra(cat_bcra, ["politica monetaria", "tna"], solo_diaria=True)
-        if not id_tpm:
-            id_tpm, _ = buscar_id_bcra(cat_bcra, ["politica monetaria"], excluir=["tea"], solo_diaria=True)
-        id_tamar, _ = buscar_id_bcra(cat_bcra, ["tamar", "privados", "tna"], solo_diaria=True)
-        if not id_tamar:
-            id_tamar, _ = buscar_id_bcra(cat_bcra, ["tamar", "privados"], excluir=["tea"], solo_diaria=True)
-        id_badlar, _ = buscar_id_bcra(cat_bcra, ["badlar", "privados", "tna"], solo_diaria=True)
-        if not id_badlar:
-            id_badlar, _ = buscar_id_bcra(cat_bcra, ["badlar", "privados"], excluir=["tea", "dolares"], solo_diaria=True)
+        id_tpm, _ = buscar_id_bcra(cat_bcra, ["politica monetaria"], excluir=["tea"], solo_diaria=True)
+        id_tamar, _ = buscar_id_bcra(cat_bcra, ["tamar", "privados"], excluir=["tea", "dolares", "me"], solo_diaria=True)
+        id_badlar, _ = buscar_id_bcra(cat_bcra, ["badlar", "privados"], excluir=["tea", "dolares", "me"], solo_diaria=True)
 
         tasas_cfg = {
-            "Política Monetaria": id_tpm,
-            "TAMAR Bancos Privados": id_tamar,
-            "BADLAR Bancos Privados": id_badlar,
+            "Política Monetaria": id_tpm or 6,
+            "TAMAR Bancos Privados": id_tamar or 44,
+            "BADLAR Bancos Privados": id_badlar or 7,
         }
         dfs_tasas = {}
         for nom, iv in tasas_cfg.items():
-            if iv:
+            try:
                 s = cargar_bcra_serie(iv, desde="2020-01-01")
                 if not s.empty:
                     dfs_tasas[nom] = s.set_index("fecha")["valor"]
+            except Exception:
+                continue
 
         if dfs_tasas:
             df_tasas = pd.DataFrame(dfs_tasas).sort_index()
@@ -422,7 +424,7 @@ with tab_tasas:
             idx_k = 0
             for nom in dfs_tasas.keys():
                 ser_v = tasas_f[nom].dropna() if nom in tasas_f.columns else pd.Series(dtype=float)
-                if not ser_v.empty:
+                if not ser_v.empty and idx_k < 3:
                     cols_kpi[idx_k].metric(f"{nom} (TNA)", f"{fmt_ar(ser_v.iloc[-1], 1)}%")
                     idx_k += 1
 
@@ -435,10 +437,9 @@ with tab_tasas:
             fig_t = px.line(
                 tasas_f.reset_index(), x="fecha", y=list(dfs_tasas.keys()),
                 title="Tasas de Interés de Referencia en Pesos — Tasa Nominal Anual (%)",
-                labels={"fecha": "Fecha", "value": "TNA (%)", "variable": "Tasa"},
                 color_discrete_sequence=[AZUL, TERRACOTA, OCRE]
             )
-            fig_t.update_layout(hovermode="x unified")
+            estilizar_fig(fig_t, titulo_x="Período (Mes/Año)", titulo_y="TNA (%)", es_diaria=True, dec_hover=2)
             st.plotly_chart(fig_t, use_container_width=True)
 
             if not df_ipc_ng.empty:
@@ -460,10 +461,8 @@ with tab_tasas:
                     fig_tr.add_trace(go.Scatter(x=df_real_f["fecha"], y=df_real_f["tem"], name=f"Tasa Mensual ({ref_col})", line=dict(color=AZUL, width=2.5)))
                     fig_tr.add_trace(go.Scatter(x=df_real_f["fecha"], y=df_real_f["var_mensual"], name="Inflación mensual (%)", line=dict(color=OCRE, width=2.5, dash="dot")))
                     fig_tr.add_hline(y=0, line_color=GRIS, line_width=1)
-                    fig_tr.update_layout(
-                        title=f"Rendimiento Real Mensual: Tasa ({ref_col}) frente a la Inflación (%)",
-                        xaxis_title="Mes", yaxis_title="% mensual", hovermode="x unified"
-                    )
+                    fig_tr.update_layout(title=f"Rendimiento Real Mensual: Tasa ({ref_col}) frente a la Inflación (%)")
+                    estilizar_fig(fig_tr, titulo_x="Período (Mes/Año)", titulo_y="% mensual", dec_hover=2)
                     st.plotly_chart(fig_tr, use_container_width=True)
     except Exception:
         st.error("No se pudieron cargar las series de tasas de interés.")
