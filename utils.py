@@ -17,6 +17,9 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 BASE_BCRA = "https://api.bcra.gob.ar/estadisticas/v4.0/monetarias"
 URL_SERIES_DG = "https://apis.datos.gob.ar/series/api/series/"
 URL_SEARCH_DG = "https://apis.datos.gob.ar/series/api/search/"
+URL_IPC_CAT_DG = "https://infra.datos.gob.ar/catalog/sspm/dataset/145/distribution/145.9/download/indice-precios-al-consumidor-apertura-por-categorias-base-diciembre-2016-mensual.csv"
+URL_SIPM_INDEC = "https://www.indec.gob.ar/ftp/cuadros/economia/series_sipm_dic2015.xls"
+
 HOY = datetime.date.today()
 HOY_STR = HOY.strftime("%Y-%m-%d")
 
@@ -110,7 +113,6 @@ def buscar_columna(df, incluir, excluir=None):
     return None
 
 def _parsear_celda_fecha_excel(v):
-    """Convierte cualquier celda de encabezado de fecha en Excel del INDEC a Timestamp(año, mes, 1)."""
     if pd.isna(v):
         return None
     if isinstance(v, (datetime.datetime, pd.Timestamp)):
@@ -152,8 +154,9 @@ def estilizar_fig(
     altura=None
 ):
     """Estandarización global de gráficos Plotly:
-    - Elimina '(Mes/Año)' y nombres técnicos internos ('var_mensual=', 'descripcion=').
-    - En series mensuales: TODOS los meses (eje y tooltip) se muestran en español corto (Ene 26, Feb 26...), con ticks cada 2 meses.
+    - En gráficos mensuales: eje X categórico ordenado en español corto (Ene 24, Feb 24, ..., Dic 24, Ene 25)
+      con marcas cada 2 meses y tooltips SIEMPRE en formato 'Mes AA'.
+    - Limpia nombres técnicos internos y evita números duplicados en barras horizontales.
     - Máximo 2 decimales en tooltips.
     """
     fmt_num = f",.{dec_hover}f"
@@ -164,15 +167,12 @@ def estilizar_fig(
     if altura:
         layout_upd["height"] = altura
 
-    # Limpieza global de hovertemplates inyectados por plotly.express
     for tr in fig.data:
         if getattr(tr, "type", "") == "pie":
             continue
         if horizontal:
-            if len(fig.data) == 1:
+            if not getattr(tr, "hovertemplate", None):
                 tr.hovertemplate = f"%{{x:{fmt_num}}}{sufijo_y}<extra></extra>"
-            else:
-                tr.hovertemplate = None
         else:
             tr.hovertemplate = None
             if not getattr(tr, "name", None):
@@ -184,7 +184,6 @@ def estilizar_fig(
             layout_upd["xaxis"]["title"] = titulo_x
     else:
         if es_fecha and not es_diaria:
-            # Convertir eje mensual a categorías ordenadas en español (evita el salto entre 10/2024 y Nov 24)
             fechas_mes = []
             for tr in fig.data:
                 xs = getattr(tr, "x", None)
@@ -455,12 +454,12 @@ def cargar_ipc_general():
 
 @st.cache_data(ttl=3600)
 def cargar_ipc_categorias():
-    """Devuelve DataFrame mensual con Nivel General, IPC Núcleo, Estacional y Regulados.
-    Prioriza el Excel oficial sh_ipc_MM_YY.xls del INDEC (actualizado al último dato) y respalda en datos.gob.ar.
+    """Devuelve Nivel General, IPC Núcleo, Estacional y Regulados priorizando el último Excel del INDEC
+    y el CSV directo oficial de apertura por categorías (distribución 145.9 en datos.gob.ar).
     """
     candidatos = []
 
-    # Fuente 1: Excel oficial del INDEC (sh_ipc_12_26.xls, sh_ipc_11_26.xls, etc.)
+    # Fuente 1: Excel mensual del INDEC (sh_ipc_MM_YY.xls) — actualizado al último mes publicado
     try:
         meses_ref = pd.date_range(end=pd.Timestamp(HOY.year, HOY.month, 1), periods=4, freq="MS")[::-1]
         for dt_pub in meses_ref:
@@ -494,7 +493,7 @@ def cargar_ipc_categorias():
                         inicio_nac = i
                         break
                 filas_cat = {}
-                for i in range(inicio_nac, min(inicio_nac + 60, len(raw))):
+                for i in range(inicio_nac, min(inicio_nac + 70, len(raw))):
                     lbl = norm(raw.iloc[i, 0])
                     if i > inicio_nac + 5 and ("region gba" in lbl or lbl == "gba" or "region pampeana" in lbl):
                         break
@@ -508,7 +507,7 @@ def cargar_ipc_categorias():
                         filas_cat["Regulados"] = i
                     if len(filas_cat) == 4:
                         break
-                if len(filas_cat) >= 4:
+                if len(filas_cat) == 4:
                     cols_ord = sorted(fechas_map.keys())
                     data = {"fecha": [fechas_map[j] for j in cols_ord]}
                     for nom_c, r_idx in filas_cat.items():
@@ -522,28 +521,20 @@ def cargar_ipc_categorias():
     except Exception:
         pass
 
-    # Fuente 2: CSV oficial de apertura por categorías en datos.gob.ar (CKAN)
+    # Fuente 2: CSV oficial directo de apertura por categorías (distribución 145.9 de datos.gob.ar)
     try:
-        df_ck = obtener_csv_ckan_inteligente(
-            [
-                "sspm-indice-precios-al-consumidor-nacional-ipc",
-                "sspm-indice-precios-al-consumidor-nacional-ipc-base-diciembre-2016",
-            ],
-            "indice precios al consumidor apertura por categorias",
-            palabras_recurso=["categorias", "apertura", "mensual"],
-            excluir_recurso=["variacion", "tasa", "divisiones"],
-            min_cols=4
-        )
-        if not df_ck.empty:
-            col_f = df_ck.columns[0]
-            c_ng = buscar_columna(df_ck, ["nivel_general|ng", "nacional"])
-            c_nu = buscar_columna(df_ck, ["nucleo", "nacional"])
-            c_es = buscar_columna(df_ck, ["estacional", "nacional"])
-            c_re = buscar_columna(df_ck, ["regulad", "nacional"])
+        df_dir = _leer_csv_desde_url(URL_IPC_CAT_DG)
+        if not df_dir.empty:
+            col_f = df_dir.columns[0]
+            reg_exc = ["gba", "pampeana", "noa", "nea", "cuyo", "patagonia"]
+            c_ng = buscar_columna(df_dir, ["nivel_general|ng", "nacional"]) or buscar_columna(df_dir, ["nivel_general|ng"], excluir=reg_exc)
+            c_nu = buscar_columna(df_dir, ["nucleo", "nacional"]) or buscar_columna(df_dir, ["nucleo"], excluir=reg_exc)
+            c_es = buscar_columna(df_dir, ["estacional", "nacional"]) or buscar_columna(df_dir, ["estacional"], excluir=reg_exc)
+            c_re = buscar_columna(df_dir, ["regulad", "nacional"]) or buscar_columna(df_dir, ["regulad"], excluir=reg_exc)
             cols_ok = {"Nivel General": c_ng, "IPC Núcleo": c_nu, "Estacional": c_es, "Regulados": c_re}
             cols_ok = {k: v for k, v in cols_ok.items() if v is not None}
-            if len(cols_ok) >= 4:
-                d2 = df_ck[[col_f] + list(cols_ok.values())].copy()
+            if len(cols_ok) >= 3:
+                d2 = df_dir[[col_f] + list(cols_ok.values())].copy()
                 d2.columns = ["fecha"] + list(cols_ok.keys())
                 d2 = d2.dropna(subset=["fecha"]).sort_values("fecha").reset_index(drop=True)
                 for c in cols_ok.keys():
@@ -553,211 +544,193 @@ def cargar_ipc_categorias():
     except Exception:
         pass
 
-    # Fuente 3: Respaldo por API de búsqueda oficial de datos.gob.ar (queries amplias incluyendo Estacional)
-    if not candidatos:
-        try:
-            ids_cat = {"Nivel General": "145.3_INGNACNAL_DICI_M_15"}
-            regiones_exc = ["gba", "pampeana", "noa", "nea", "cuyo", "patagonia", "variacion", "tasa"]
-            busquedas = [
-                ("IPC Núcleo", ["ipc nucleo nacional", "nucleo nacional"], "nucleo"),
-                ("Estacional", ["ipc estacional nacional", "estacional nacional", "estacionales nacional"], "estacional"),
-                ("Regulados", ["ipc regulados nacional", "regulados nacional"], "regulad"),
-            ]
-            for etq, queries, inc in busquedas:
-                for q in queries:
-                    r = requests.get(URL_SEARCH_DG, params={"q": q, "limit": 25}, headers=HEADERS, timeout=20)
-                    if r.status_code != 200:
-                        continue
-                    hits = []
-                    for it in r.json().get("data", []):
-                        fld = it.get("field") or {}
-                        dn = norm(fld.get("description", ""))
-                        if inc in dn and ("nacional" in dn or "total" in dn) and not any(rx in dn for rx in regiones_exc):
-                            hits.append((fld.get("id"), str(fld.get("time_index_end", ""))[:10]))
-                    if hits:
-                        hits.sort(key=lambda x: x[1], reverse=True)
-                        ids_cat[etq] = hits[0][0]
-                        break
-            if len(ids_cat) >= 3:
-                d3 = cargar_datos_gob(",".join(ids_cat.values()), start_date="2016-12-01")
-                d3.columns = ["fecha"] + list(ids_cat.keys())
-                for c in ids_cat.keys():
-                    d3[f"{c}_m"] = d3[c].pct_change(fill_method=None) * 100.0
-                    d3[f"{c}_ia"] = d3[c].pct_change(12, fill_method=None) * 100.0
-                candidatos.append(d3)
-        except Exception:
-            pass
-
     if not candidatos:
         return pd.DataFrame()
-    # Priorizar el dataset que tenga las 4 series y la fecha más reciente
-    return max(candidatos, key=lambda d: (sum(1 for c in ["IPC Núcleo", "Estacional", "Regulados"] if c in d.columns), d["fecha"].max()))
+
+    return max(
+        candidatos,
+        key=lambda d: (sum(1 for c in ["IPC Núcleo", "Estacional", "Regulados"] if c in d.columns), d["fecha"].max())
+    )
+
+def _leer_cuadro_sipm_horizontal(raw):
+    """Parser exacto para series_sipm_dic2015.xls del INDEC:
+    - Fila de años combinados (2015, 2016, ..., 2026) arriba de la fila de meses abreviados (Dic., Ene., ..., Nov.*).
+    - Códigos ('NG', 'N', 'I') en col 0 y descripciones ('Nivel general', 'Productos nacionales', 'Productos importados') en col 1.
+    """
+    r_mes, cols_mes = None, {}
+    for i in range(min(18, len(raw))):
+        encontrados = {}
+        for j in range(1, raw.shape[1]):
+            v = raw.iloc[i, j]
+            if pd.isna(v):
+                continue
+            s = norm(str(v).replace("*", "").replace(".", ""))
+            if not s or len(s) > 12:
+                continue
+            for pref, m_num in MES_PREFIX_MAP.items():
+                if s == pref or s.startswith(pref):
+                    encontrados[j] = m_num
+                    break
+        if len(encontrados) >= 12:
+            r_mes, cols_mes = i, encontrados
+            break
+
+    if r_mes is None:
+        return pd.DataFrame()
+
+    # Reconstruir el año de cada columna a partir de las filas de encabezado superiores (maneja celdas combinadas)
+    cols_ord = sorted(cols_mes.keys())
+    anios_raw = []
+    for j in cols_ord:
+        yr_col = None
+        for r_y in range(max(0, r_mes - 3), r_mes):
+            val_y = raw.iloc[r_y, j]
+            if pd.notna(val_y):
+                s_y = str(val_y).replace("*", "").replace(".0", "").strip()
+                m_y = re.search(r"\b(20\d{2})\b", s_y)
+                if m_y:
+                    yr_col = int(m_y.group(1))
+                    break
+        anios_raw.append(yr_col)
+
+    # Propagación hacia adelante + incremento automático al cruzar de Dic (12) a Ene (1)
+    anios_res = list(anios_raw)
+    anio_curr = None
+    for idx in range(len(cols_ord)):
+        m_num = cols_mes[cols_ord[idx]]
+        if anios_res[idx] is not None:
+            anio_curr = anios_res[idx]
+        elif anio_curr is not None:
+            if idx > 0 and m_num < cols_mes[cols_ord[idx - 1]]:
+                anio_curr += 1
+            anios_res[idx] = anio_curr
+
+    # Relleno hacia atrás si las primeras columnas (ej. Dic 2015) no tenían etiqueta de año encima
+    primer_ok = next((idx for idx, y in enumerate(anios_res) if y is not None), None)
+    if primer_ok is not None and primer_ok > 0:
+        yr_back = anios_res[primer_ok]
+        for idx in range(primer_ok - 1, -1, -1):
+            if cols_mes[cols_ord[idx]] > cols_mes[cols_ord[idx + 1]]:
+                yr_back -= 1
+            anios_res[idx] = yr_back
+
+    col_a_fecha = {}
+    for idx, j in enumerate(cols_ord):
+        if anios_res[idx] is not None:
+            col_a_fecha[j] = pd.Timestamp(anios_res[idx], cols_mes[j], 1)
+
+    if len(col_a_fecha) < 12:
+        return pd.DataFrame()
+
+    # Ubicar las filas oficiales de Nivel General, Productos Nacionales y Productos Importados
+    r_ng, r_nac, r_imp = None, None, None
+    for i in range(r_mes + 1, min(r_mes + 70, len(raw))):
+        c0 = norm(raw.iloc[i, 0]) if raw.shape[1] > 0 else ""
+        c1 = norm(raw.iloc[i, 1]) if raw.shape[1] > 1 else ""
+        c2 = norm(raw.iloc[i, 2]) if raw.shape[1] > 2 else ""
+        lbl = f"{c0} {c1} {c2}".strip()
+        if (c0 == "ng" or "nivel general" in lbl) and r_ng is None:
+            r_ng = i
+        elif (c0 == "n" or "productos nacionales" in lbl) and "primario" not in lbl and "manufactur" not in lbl and r_nac is None:
+            r_nac = i
+        elif (c0 == "i" or "productos importados" in lbl) and r_imp is None:
+            r_imp = i
+
+    if r_ng is None:
+        return pd.DataFrame()
+
+    filas = []
+    for j, dt in sorted(col_a_fecha.items(), key=lambda kv: kv[1]):
+        v_ng = a_num_smart(pd.Series([raw.iloc[r_ng, j]])).iloc[0]
+        if pd.notna(v_ng) and v_ng > 50:
+            item = {"fecha": dt, "ipim": float(v_ng)}
+            if r_nac is not None:
+                v_n = a_num_smart(pd.Series([raw.iloc[r_nac, j]])).iloc[0]
+                if pd.notna(v_n):
+                    item["nacionales"] = float(v_n)
+            if r_imp is not None:
+                v_i = a_num_smart(pd.Series([raw.iloc[r_imp, j]])).iloc[0]
+                if pd.notna(v_i):
+                    item["importados"] = float(v_i)
+            filas.append(item)
+
+    if len(filas) < 18:
+        return pd.DataFrame()
+
+    df_out = pd.DataFrame(filas).drop_duplicates("fecha").sort_values("fecha").reset_index(drop=True)
+    # Validación de sanidad: el índice base dic-2015=100 debe crecer por encima de 1.000 en los años recientes
+    if df_out["ipim"].iloc[-1] < 500:
+        return pd.DataFrame()
+    return df_out
 
 @st.cache_data(ttl=3600)
 def cargar_ipim_mayorista():
-    """Descarga IPIM (Nivel General, Nacionales e Importados) usando 3 fuentes oficiales independientes."""
-    candidatos = []
-
-    # Fuente 1: Planillas Excel directas del FTP del INDEC (soporta formato vertical y horizontal)
-    urls_probar = [
-        "https://www.indec.gob.ar/ftp/cuadros/economia/series_sipm_dic2015.xls",
-        "https://www.indec.gob.ar/ftp/cuadros/economia/sh_sipm.xls",
-        "https://www.indec.gob.ar/ftp/cuadros/economia/sipm_base2015.xls",
-    ]
-    meses_ref = pd.date_range(end=pd.Timestamp(HOY.year, HOY.month, 1), periods=3, freq="MS")[::-1]
-    for dt_p in meses_ref:
-        mm, yy = f"{dt_p.month:02d}", str(dt_p.year)[2:]
-        urls_probar.append(f"https://www.indec.gob.ar/ftp/cuadros/economia/sh_sipm_{mm}_{yy}.xls")
-        urls_probar.append(f"https://www.indec.gob.ar/ftp/cuadros/economia/indice_sipm_{mm}_{yy}.xls")
-
-    for url in dict.fromkeys(urls_probar):
-        try:
-            r = requests.get(url, headers=HEADERS, verify=False, timeout=25)
-            if r.status_code != 200:
-                continue
+    """Descarga el IPIM (Nivel General, Nacionales e Importados) directo del Excel oficial del INDEC
+    (series_sipm_dic2015.xls) y calcula variación mensual, interanual y acumulada del año.
+    """
+    df_out = pd.DataFrame()
+    try:
+        r = requests.get(URL_SIPM_INDEC, headers=HEADERS, verify=False, timeout=35)
+        if r.status_code == 200:
             xls = pd.ExcelFile(io.BytesIO(r.content))
-            hojas = sorted(xls.sheet_names, key=lambda s: (0 if "ipim" in norm(s) else 1))
+            hojas = sorted(
+                xls.sheet_names,
+                key=lambda s: (0 if ("ipim" in norm(s) or "cuadro 1" in norm(s)) else 1)
+            )
             for hoja in hojas:
-                hn = norm(hoja)
-                if hn in {"indice", "notas", "portada", "glosario"}:
+                if norm(hoja) in {"indice", "notas", "portada", "glosario"}:
                     continue
                 raw = pd.read_excel(xls, sheet_name=hoja, header=None)
-                if raw.shape[0] < 12 or raw.shape[1] < 3:
-                    continue
-
-                # Caso A: Formato vertical (fechas en filas, categorías en columnas)
-                col_ng, col_nac, col_imp = None, None, None
-                for j in range(raw.shape[1]):
-                    col_hdr = " ".join(norm(raw.iloc[i, j]) for i in range(min(15, len(raw))) if pd.notna(raw.iloc[i, j]))
-                    if "nivel general" in col_hdr and col_ng is None:
-                        col_ng = j
-                    elif "productos nacionales" in col_hdr and "primario" not in col_hdr and "manufactur" not in col_hdr and col_nac is None:
-                        col_nac = j
-                    elif "productos importados" in col_hdr and col_imp is None:
-                        col_imp = j
-
-                if col_ng is not None:
-                    filas, anio_act = [], None
-                    for i in range(3, len(raw)):
-                        c0 = raw.iloc[i, 0]
-                        c1 = raw.iloc[i, 1] if raw.shape[1] > 1 else None
-                        dt, anio_act = _parsear_fecha_fila_indec(c0, c1, anio_act)
-                        if dt is None:
-                            continue
-                        v_ng = a_num_smart(pd.Series([raw.iloc[i, col_ng]])).iloc[0]
-                        if pd.notna(v_ng) and v_ng > 30:
-                            item = {"fecha": dt, "ipim": v_ng}
-                            if col_nac is not None:
-                                item["nacionales"] = a_num_smart(pd.Series([raw.iloc[i, col_nac]])).iloc[0]
-                            if col_imp is not None:
-                                item["importados"] = a_num_smart(pd.Series([raw.iloc[i, col_imp]])).iloc[0]
-                            filas.append(item)
-                    if len(filas) >= 18:
-                        candidatos.append(pd.DataFrame(filas).drop_duplicates("fecha").sort_values("fecha").reset_index(drop=True))
-                        break
-
-                # Caso B: Formato horizontal (fechas en una fila de encabezado, rubros en col 0)
-                fila_f, fmap = None, {}
-                for i in range(min(15, len(raw))):
-                    tf = {}
-                    for j in range(1, raw.shape[1]):
-                        dt_c = _parsear_celda_fecha_excel(raw.iloc[i, j])
-                        if dt_c is not None:
-                            tf[j] = dt_c
-                    if len(tf) >= 18:
-                        fila_f, fmap = i, tf
-                        break
-                if fila_f is not None:
-                    r_ng, r_nac, r_imp = None, None, None
-                    for i in range(fila_f + 1, min(fila_f + 35, len(raw))):
-                        lbl = norm(raw.iloc[i, 0])
-                        if "nivel general" in lbl and r_ng is None:
-                            r_ng = i
-                        elif "productos nacionales" in lbl and r_nac is None:
-                            r_nac = i
-                        elif "productos importados" in lbl and r_imp is None:
-                            r_imp = i
-                    if r_ng is not None:
-                        cols_ord = sorted(fmap.keys())
-                        d_h = {"fecha": [fmap[j] for j in cols_ord], "ipim": [a_num_smart(pd.Series([raw.iloc[r_ng, j]])).iloc[0] for j in cols_ord]}
-                        if r_nac is not None:
-                            d_h["nacionales"] = [a_num_smart(pd.Series([raw.iloc[r_nac, j]])).iloc[0] for j in cols_ord]
-                        if r_imp is not None:
-                            d_h["importados"] = [a_num_smart(pd.Series([raw.iloc[r_imp, j]])).iloc[0] for j in cols_ord]
-                        df_h = pd.DataFrame(d_h).dropna(subset=["fecha", "ipim"]).sort_values("fecha").reset_index(drop=True)
-                        if len(df_h) >= 18:
-                            candidatos.append(df_h)
-                            break
-            if candidatos:
-                break
-        except Exception:
-            continue
-
-    # Fuente 2: CSV oficial de SIPM/IPIM desde el catálogo CKAN de datos.gob.ar
-    try:
-        df_ck = obtener_csv_ckan_inteligente(
-            [
-                "sspm-sistema-indices-precios-mayoristas-sipm-base-diciembre-2015",
-                "sspm-indice-precios-internos-al-por-mayor-ipim-dic-2015-100",
-                "sspm-sistema-indices-precios-mayoristas",
-            ],
-            "sistema indices precios mayoristas ipim",
-            palabras_recurso=["ipim", "sipm", "2015", "mensual"],
-            excluir_recurso=["1993", "anual", "trimestral", "ipib", "ipp"],
-            min_cols=2
-        )
-        if not df_ck.empty:
-            col_f = df_ck.columns[0]
-            c_ng = buscar_columna(df_ck, ["ipim", "nivel_general|general"], excluir=["var", "1993"])
-            if not c_ng:
-                c_ng = buscar_columna(df_ck, ["nivel_general"], excluir=["ipib", "ipp", "var", "1993"])
-            c_nac = buscar_columna(df_ck, ["nacionales"], excluir=["primario", "manufactur", "ipib", "ipp", "var"])
-            c_imp = buscar_columna(df_ck, ["importados"], excluir=["ipib", "ipp", "var"])
-            if c_ng:
-                d_ck = pd.DataFrame({"fecha": df_ck[col_f], "ipim": df_ck[c_ng]})
-                if c_nac:
-                    d_ck["nacionales"] = df_ck[c_nac]
-                if c_imp:
-                    d_ck["importados"] = df_ck[c_imp]
-                d_ck = d_ck.dropna(subset=["fecha", "ipim"]).sort_values("fecha").reset_index(drop=True)
-                if len(d_ck) >= 18:
-                    candidatos.append(d_ck)
+                df_cand = _leer_cuadro_sipm_horizontal(raw)
+                if not df_cand.empty:
+                    df_out = df_cand
+                    break
     except Exception:
         pass
 
-    # Fuente 3: Respaldo directo por API de búsqueda de datos.gob.ar (sin exigir "diciembre 2015")
-    if not candidatos:
+    # Respaldo oficial en datos.gob.ar solo si el Excel del INDEC no respondiera
+    if df_out.empty:
         try:
-            for q in ["ipim nivel general", "precios internos al por mayor nivel general"]:
-                r = requests.get(URL_SEARCH_DG, params={"q": q, "limit": 25}, headers=HEADERS, timeout=20)
-                if r.status_code != 200:
-                    continue
-                hits = []
-                for it in r.json().get("data", []):
-                    fld = it.get("field") or {}
-                    dn = norm(fld.get("description", ""))
-                    if ("ipim" in dn or "por mayor" in dn) and "nivel general" in dn and not any(e in dn for e in ["variacion", "1993", "ipib", "ipp", "tasa"]):
-                        hits.append((fld.get("id"), str(fld.get("time_index_end", ""))[:10]))
-                if hits:
-                    hits.sort(key=lambda x: x[1], reverse=True)
-                    df_ip3 = cargar_datos_gob(hits[0][0], start_date="2016-01-01")
-                    df_ip3.columns = ["fecha", "ipim"]
-                    candidatos.append(df_ip3.dropna().sort_values("fecha").reset_index(drop=True))
-                    break
+            df_ck = obtener_csv_ckan_inteligente(
+                ["sspm-indice-precios-internos-al-por-mayor-ipim-dic-2015-100"],
+                "indice precios internos al por mayor ipim dic 2015",
+                palabras_recurso=["ipim", "2015", "mensual"],
+                excluir_recurso=["1993", "discontinuada", "ipib", "ipp"],
+                min_cols=2
+            )
+            if not df_ck.empty:
+                col_f = df_ck.columns[0]
+                c_ng = buscar_columna(df_ck, ["nivel_general"], excluir=["var", "1993", "ipib", "ipp"])
+                c_nac = buscar_columna(df_ck, ["nacionales"], excluir=["primario", "manufactur", "var"])
+                c_imp = buscar_columna(df_ck, ["importados"], excluir=["var"])
+                if c_ng:
+                    df_out = pd.DataFrame({"fecha": df_ck[col_f], "ipim": df_ck[c_ng]})
+                    if c_nac:
+                        df_out["nacionales"] = df_ck[c_nac]
+                    if c_imp:
+                        df_out["importados"] = df_ck[c_imp]
+                    df_out = df_out.dropna(subset=["fecha", "ipim"]).sort_values("fecha").reset_index(drop=True)
         except Exception:
             pass
 
-    if not candidatos:
+    if df_out.empty:
         return pd.DataFrame()
 
-    mejor = max(candidatos, key=lambda d: d["fecha"].max())
-    mejor["var_mensual"] = mejor["ipim"].pct_change(fill_method=None) * 100.0
-    mejor["var_interanual"] = mejor["ipim"].pct_change(12, fill_method=None) * 100.0
-    if "nacionales" in mejor.columns:
-        mejor["nac_m"] = mejor["nacionales"].pct_change(fill_method=None) * 100.0
-    if "importados" in mejor.columns:
-        mejor["imp_m"] = mejor["importados"].pct_change(fill_method=None) * 100.0
-    return mejor
+    df_out["var_mensual"] = df_out["ipim"].pct_change(fill_method=None) * 100.0
+    df_out["var_interanual"] = df_out["ipim"].pct_change(12, fill_method=None) * 100.0
+
+    # Variación acumulada del año (respecto a diciembre del año anterior, igual que Cuadro 4 del INDEC)
+    mapa_ipim = df_out.set_index("fecha")["ipim"].to_dict()
+    df_out["var_acumulada"] = [
+        ((row["ipim"] / mapa_ipim[pd.Timestamp(row["fecha"].year - 1, 12, 1)]) - 1.0) * 100.0
+        if pd.Timestamp(row["fecha"].year - 1, 12, 1) in mapa_ipim else np.nan
+        for _, row in df_out.iterrows()
+    ]
+    if "nacionales" in df_out.columns:
+        df_out["nac_m"] = df_out["nacionales"].pct_change(fill_method=None) * 100.0
+    if "importados" in df_out.columns:
+        df_out["imp_m"] = df_out["importados"].pct_change(fill_method=None) * 100.0
+    return df_out
 
 # ------------------------------------------------------------------
 # 4. EMAE OFICIAL DIRECTO DEL INDEC
@@ -765,15 +738,11 @@ def cargar_ipim_mayorista():
 @st.cache_data(ttl=3600)
 def cargar_emae_oficial():
     candidatos = []
-    urls_indec = ["https://www.indec.gob.ar/ftp/cuadros/economia/sh_emae_mensual_base2004.xls"]
-    for u in urls_indec:
-        try:
-            r = requests.get(u, headers=HEADERS, verify=False, timeout=35)
-            if r.status_code != 200:
-                continue
+    try:
+        r = requests.get("https://www.indec.gob.ar/ftp/cuadros/economia/sh_emae_mensual_base2004.xls", headers=HEADERS, verify=False, timeout=35)
+        if r.status_code == 200:
             xls = pd.ExcelFile(io.BytesIO(r.content))
             raw = pd.read_excel(xls, sheet_name=xls.sheet_names[0], header=None)
-
             col_orig, col_des, col_tend = None, None, None
             for i in range(min(15, len(raw))):
                 for j in range(raw.shape[1]):
@@ -786,13 +755,10 @@ def cargar_emae_oficial():
                         col_tend = j
             if col_orig is None and raw.shape[1] >= 7:
                 col_orig, col_des, col_tend = 2, 4, 6
-
             if col_orig is not None and col_des is not None:
                 filas, anio_act = [], None
                 for i in range(len(raw)):
-                    c0 = raw.iloc[i, 0]
-                    c1 = raw.iloc[i, 1] if raw.shape[1] > 1 else None
-                    dt, anio_act = _parsear_fecha_fila_indec(c0, c1, anio_act)
+                    dt, anio_act = _parsear_fecha_fila_indec(raw.iloc[i, 0], raw.iloc[i, 1] if raw.shape[1] > 1 else None, anio_act)
                     if dt is None:
                         continue
                     vo = a_num_smart(pd.Series([raw.iloc[i, col_orig]])).iloc[0]
@@ -802,9 +768,8 @@ def cargar_emae_oficial():
                         filas.append({"fecha": dt, "original": vo, "desest": vd, "tendencia": vt})
                 if len(filas) >= 24:
                     candidatos.append(pd.DataFrame(filas).drop_duplicates("fecha").sort_values("fecha").reset_index(drop=True))
-                    break
-        except Exception:
-            continue
+    except Exception:
+        pass
 
     try:
         df_dg = cargar_datos_gob("143.3_NO_PR_2004_A_21,143.3_NO_PR_2004_A_31,143.3_NO_PR_2004_A_28", start_date="2016-01-01")
@@ -815,7 +780,6 @@ def cargar_emae_oficial():
 
     if not candidatos:
         return pd.DataFrame()
-
     mejor = max(candidatos, key=lambda d: d["fecha"].max())
     mejor["var_m_desest"] = mejor["desest"].pct_change(fill_method=None) * 100.0
     mejor["var_ia"] = mejor["original"].pct_change(12, fill_method=None) * 100.0
@@ -840,8 +804,7 @@ def cargar_emae_sectores_oficial():
                 for j in range(2, raw.shape[1]):
                     nv = str(raw.iloc[hdr_row, j]).strip() if pd.notna(raw.iloc[hdr_row, j]) else ""
                     if nv and "unnamed" not in norm(nv):
-                        nv_clean = re.sub(r"^[A-Z]\s*[-–]\s*", "", nv).strip()
-                        nombres_cols[j] = nv_clean
+                        nombres_cols[j] = re.sub(r"^[A-Z]\s*[-–]\s*", "", nv).strip()
                 filas, anio_act = [], None
                 for i in range(hdr_row + 1, len(raw)):
                     dt, anio_act = _parsear_fecha_fila_indec(raw.iloc[i, 0], raw.iloc[i, 1], anio_act)
@@ -1010,106 +973,4 @@ def cargar_deuda_mecon_oficial():
                 resultado["url_fuente"] = "Secretaría de Finanzas / datos.gob.ar"
     except Exception:
         pass
-
-    urls_paginas = [
-        "https://www.argentina.gob.ar/economia/finanzas/datos-mensuales-de-la-deuda",
-        "https://www.argentina.gob.ar/economia/finanzas/datos-mensuales",
-        "https://www.argentina.gob.ar/economia/finanzas/datos-mensuales-de-la-deuda/informes-mensuales",
-    ]
-    enlaces = []
-    for pag in urls_paginas:
-        for u, _ in _scrapear_links_excel(pag):
-            if ".xls" in u.lower():
-                enlaces.append(u)
-
-    meses_pat = r"(ene|feb|mar|abr|may|jun|jul|ago|sep|oct|nov|dic|202\d|203\d)"
-    for url_x in dict.fromkeys(enlaces):
-        try:
-            rx = requests.get(url_x, headers=HEADERS, verify=False, timeout=35)
-            if rx.status_code != 200:
-                continue
-            xls = pd.ExcelFile(io.BytesIO(rx.content))
-            hojas_ord = sorted(xls.sheet_names, key=lambda s: (0 if ("venc" in norm(s) or "perfil" in norm(s) or "serv" in norm(s)) else 1))
-            for hoja in hojas_ord:
-                raw = pd.read_excel(xls, sheet_name=hoja, header=None)
-                if raw.shape[0] < 4 or raw.shape[1] < 3:
-                    continue
-                texto = " ".join(norm(x) for x in raw.head(25).values.ravel() if pd.notna(x))
-                if not (("vencim" in texto or "perfil" in texto or "servicios" in texto or "amortiz" in texto)
-                        and ("pesos" in texto or "moneda nacional" in texto or "moneda local" in texto)
-                        and ("dolar" in texto or "extranjera" in texto or "usd" in texto)):
-                    continue
-
-                hdr_idx, p_idx, u_idx = None, None, None
-                for i in range(min(25, len(raw))):
-                    vals = [norm(v) for v in raw.iloc[i].tolist()]
-                    p_c = next((j for j, v in enumerate(vals) if ("pesos" in v or "moneda nacional" in v or "moneda local" in v) and "total" not in v), None)
-                    u_c = next((j for j, v in enumerate(vals) if ("dolar" in v or "moneda extranjera" in v or "usd" in v) and "total" not in v), None)
-                    if p_c is not None and u_c is not None:
-                        hdr_idx, p_idx, u_idx = i, p_c, u_c
-                        break
-                if hdr_idx is not None:
-                    filas = []
-                    for i in range(hdr_idx + 1, min(hdr_idx + 40, len(raw))):
-                        lbl = str(raw.iloc[i, 0]).strip() if pd.notna(raw.iloc[i, 0]) else ""
-                        if not lbl and pd.notna(raw.iloc[i, 1]):
-                            lbl = str(raw.iloc[i, 1]).strip()
-                        nlbl = norm(lbl)
-                        if not nlbl or any(k in nlbl for k in ["total", "fuente", "nota"]):
-                            continue
-                        if re.search(meses_pat, nlbl):
-                            vp = a_num_smart(pd.Series([raw.iloc[i, p_idx]])).iloc[0]
-                            vu = a_num_smart(pd.Series([raw.iloc[i, u_idx]])).iloc[0]
-                            if pd.notna(vp) or pd.notna(vu):
-                                filas.append({
-                                    "Periodo": lbl[:15],
-                                    "Pesos_USD_M": 0.0 if pd.isna(vp) else float(vp),
-                                    "Dolares_USD_M": 0.0 if pd.isna(vu) else float(vu),
-                                })
-                    if len(filas) >= 3:
-                        resultado["vencimientos"] = pd.DataFrame(filas)
-                        resultado["url_fuente"] = url_x
-                        break
-
-                r_per, r_pesos, r_usd = None, None, None
-                cols_per = {}
-                for i in range(min(20, len(raw))):
-                    cp = {}
-                    for j in range(1, raw.shape[1]):
-                        v = raw.iloc[i, j]
-                        sv = norm(v)
-                        if isinstance(v, (datetime.datetime, pd.Timestamp)):
-                            cp[j] = fmt_mes_es(v)
-                        elif sv and re.search(meses_pat, sv) and "total" not in sv:
-                            cp[j] = str(v).strip()[:12]
-                    if len(cp) >= 4:
-                        r_per, cols_per = i, cp
-                        break
-                if r_per is not None:
-                    for i in range(r_per + 1, min(r_per + 25, len(raw))):
-                        lbl = norm(raw.iloc[i, 0])
-                        if ("pesos" in lbl or "moneda nacional" in lbl or "moneda local" in lbl) and r_pesos is None:
-                            r_pesos = i
-                        elif ("dolar" in lbl or "moneda extranjera" in lbl or "usd" in lbl) and r_usd is None:
-                            r_usd = i
-                    if r_pesos is not None and r_usd is not None:
-                        filas = []
-                        for j, p_lbl in cols_per.items():
-                            vp = a_num_smart(pd.Series([raw.iloc[r_pesos, j]])).iloc[0]
-                            vu = a_num_smart(pd.Series([raw.iloc[r_usd, j]])).iloc[0]
-                            if pd.notna(vp) or pd.notna(vu):
-                                filas.append({
-                                    "Periodo": p_lbl,
-                                    "Pesos_USD_M": 0.0 if pd.isna(vp) else float(vp),
-                                    "Dolares_USD_M": 0.0 if pd.isna(vu) else float(vu),
-                                })
-                        if len(filas) >= 3:
-                            resultado["vencimientos"] = pd.DataFrame(filas)
-                            resultado["url_fuente"] = url_x
-                            break
-            if not resultado["vencimientos"].empty:
-                break
-        except Exception:
-            continue
-
     return resultado
