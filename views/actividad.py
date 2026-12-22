@@ -20,21 +20,6 @@ st.caption("Elaboración: Valentino Kleja  ·  Fuente oficial: INDEC (Cuentas Na
 f_ini, f_fin_limite = obtener_rango_fechas()
 
 # ------------------------------------------------------------------
-# HELPER DE PIE DE FUENTE EN CADA GRÁFICO
-# ------------------------------------------------------------------
-def _agregar_fuente(fig, texto_fuente, margen_b=85, y_pos=-0.26):
-    fig.update_layout(margin=dict(b=margen_b))
-    fig.add_annotation(
-        text=f"Elaboración: Valentino Kleja  |  Fuente: {texto_fuente}",
-        xref="paper", yref="paper",
-        x=0, y=y_pos,
-        xanchor="left", yanchor="top",
-        showarrow=False,
-        font=dict(size=10.5, color=GRIS)
-    )
-    return fig
-
-# ------------------------------------------------------------------
 # 1. PARSERS UNIVERSALES PARA PLANILLAS DEL INDEC Y BANCO MUNDIAL
 # ------------------------------------------------------------------
 def _detectar_q(texto):
@@ -217,7 +202,6 @@ def cargar_pbi_completo():
 
 @st.cache_data(ttl=86400)
 def cargar_wb_indicador(codigo_ind):
-    """Descarga un indicador anual de Argentina desde la API del Banco Mundial (WDI)."""
     try:
         url = f"https://api.worldbank.org/v2/country/ARG/indicator/{codigo_ind}?format=json&per_page=40"
         r = requests.get(url, headers=HEADERS, timeout=20)
@@ -410,7 +394,6 @@ def _render_indice_mensual(df, titulo_ind, key_prefix):
         fig1.add_hline(y=0, line_color=GRIS, line_width=1)
         fig1 = estilizar_fig(fig1, titulo_x="", titulo_y="% mensual", dec_hover=1, sufijo_y="%")
         fig1.update_layout(title=f"{titulo_ind} — Variación Mensual Desestacionalizada (%)")
-        fig1 = _agregar_fuente(fig1, f"INDEC ({titulo_ind})")
         st.plotly_chart(fig1, use_container_width=True, key=f"{key_prefix}_bar")
 
     with col2:
@@ -420,7 +403,6 @@ def _render_indice_mensual(df, titulo_ind, key_prefix):
             fig2.add_trace(go.Scatter(x=df_f["fecha"], y=df_f["tendencia"], name="Tendencia-Ciclo", line=dict(color=TERRACOTA, width=2.2, dash="dash")))
         fig2 = estilizar_fig(fig2, titulo_x="", titulo_y="Índice (2004=100)", zoom_y=True, dec_hover=1)
         fig2.update_layout(title=f"{titulo_ind} — Nivel de Actividad (Base 2004 = 100)")
-        fig2 = _agregar_fuente(fig2, f"INDEC ({titulo_ind})")
         st.plotly_chart(fig2, use_container_width=True, key=f"{key_prefix}_lin")
 
     st.markdown("---")
@@ -432,7 +414,6 @@ def _render_indice_mensual(df, titulo_ind, key_prefix):
         fig3.add_hline(y=0, line_color=GRIS, line_width=1)
         fig3 = estilizar_fig(fig3, titulo_x="", titulo_y="% interanual", dec_hover=1, sufijo_y="%")
         fig3.update_layout(title=f"{titulo_ind} — Variación Interanual (%)")
-        fig3 = _agregar_fuente(fig3, f"INDEC ({titulo_ind})")
         st.plotly_chart(fig3, use_container_width=True, key=f"{key_prefix}_ia")
 
     with col_b2:
@@ -482,7 +463,6 @@ with tab_emae:
                 fig_em.add_hline(y=0, line_color=GRIS, line_width=1)
                 fig_em = estilizar_fig(fig_em, titulo_x="", titulo_y="% mensual", dec_hover=1, sufijo_y="%")
                 fig_em.update_layout(title="EMAE — Variación Mensual Desestacionalizada (%)")
-                fig_em = _agregar_fuente(fig_em, "INDEC (EMAE)")
                 st.plotly_chart(fig_em, use_container_width=True)
 
             with col_e2:
@@ -492,7 +472,6 @@ with tab_emae:
                     fig_en.add_trace(go.Scatter(x=emae_f["fecha"], y=emae_f["tendencia"], name="Tendencia-Ciclo", line=dict(color=TERRACOTA, width=2.2, dash="dash")))
                 fig_en = estilizar_fig(fig_en, titulo_x="", titulo_y="Índice (2004=100)", zoom_y=True, dec_hover=1)
                 fig_en.update_layout(title="EMAE — Nivel de Actividad (Base 2004 = 100)")
-                fig_en = _agregar_fuente(fig_en, "INDEC (EMAE)")
                 st.plotly_chart(fig_en, use_container_width=True)
 
         st.markdown("---")
@@ -539,27 +518,28 @@ with tab_emae:
                         ], ignore_index=True)
 
                 df_rank = df_rank.sort_values("Var_Pct").reset_index(drop=True)
-                df_rank["Color"] = [
-                    "General" if s == "ÍNDICE GENERAL (EMAE)" else ("Positivo" if v >= 0 else "Negativo")
+                colores_s = [
+                    OCRE if s == "ÍNDICE GENERAL (EMAE)" else (AZUL if v >= 0 else TERRACOTA)
                     for s, v in zip(df_rank["Sector"], df_rank["Var_Pct"])
                 ]
 
                 mes_base = mes_sel - pd.DateOffset(years=horizonte_anios)
-                fig_sec = px.bar(
-                    df_rank, x="Var_Pct", y="Sector", orientation="h",
-                    title=f"Variación por Sector: {fmt_mes_es(mes_sel)} vs. {fmt_mes_es(mes_base)} (%)",
-                    labels={"Var_Pct": "% vs. igual mes", "Sector": ""},
-                    color="Color",
-                    color_discrete_map={"General": OCRE, "Positivo": AZUL, "Negativo": TERRACOTA},
-                    text=df_rank["Var_Pct"].apply(lambda v: f"{fmt_ar(v, 1)}%")
-                )
-                fig_sec.update_traces(textposition="outside", cliponaxis=False, showlegend=False)
+                fig_sec = go.Figure(go.Bar(
+                    x=df_rank["Var_Pct"],
+                    y=df_rank["Sector"],
+                    orientation="h",
+                    marker_color=colores_s,
+                    text=df_rank["Var_Pct"].apply(lambda v: f"{fmt_ar(v, 1)}%"),
+                    textposition="outside",
+                    cliponaxis=False,
+                    hovertemplate="<b>%{y}</b>: %{x:.1f}%<extra></extra>"
+                ))
                 fig_sec.add_vline(x=0, line_color=GRIS, line_width=1)
                 vmin, vmax = float(df_rank["Var_Pct"].min()), float(df_rank["Var_Pct"].max())
                 pad = max((vmax - vmin) * 0.18, 4.0)
                 fig_sec = estilizar_fig(fig_sec, titulo_x="%", es_fecha=False, horizontal=True, dec_hover=1, sufijo_y="%", altura=590)
+                fig_sec.update_layout(title=f"Variación por Sector: {fmt_mes_es(mes_sel)} vs. {fmt_mes_es(mes_base)} (%)", showlegend=False)
                 fig_sec.update_xaxes(range=[min(vmin - pad, -5), max(vmax + pad, 5)])
-                fig_sec = _agregar_fuente(fig_sec, "INDEC (EMAE por sector de actividad)", margen_b=75, y_pos=-0.12)
                 st.plotly_chart(fig_sec, use_container_width=True)
 
 # ==================== TAB 2: PBI Y DEMANDA AGREGADA ====================
@@ -608,7 +588,6 @@ with tab_pbi:
                 fig_bar_pbi = estilizar_fig(fig_bar_pbi, titulo_x="", titulo_y="Variación %", es_fecha=False, dec_hover=1, sufijo_y="%")
                 fig_bar_pbi.update_layout(barmode="group", title="PBI Real — Variación Trimestral Desestacionalizada e Interanual (%)")
                 fig_bar_pbi.update_xaxes(tickangle=-35)
-                fig_bar_pbi = _agregar_fuente(fig_bar_pbi, "INDEC (Cuentas Nacionales)")
                 st.plotly_chart(fig_bar_pbi, use_container_width=True)
 
             with col_p2:
@@ -623,106 +602,117 @@ with tab_pbi:
                 fig_lin_pbi = estilizar_fig(fig_lin_pbi, titulo_x="", titulo_y="Miles de mill. $ (2004)", es_fecha=False, zoom_y=True, dec_hover=1)
                 fig_lin_pbi.update_layout(title="PIB Real — Original, Desestacionalizado y Tendencia-Ciclo")
                 fig_lin_pbi.update_xaxes(tickangle=-35)
-                fig_lin_pbi = _agregar_fuente(fig_lin_pbi, "INDEC (Cuentas Nacionales)")
                 st.plotly_chart(fig_lin_pbi, use_container_width=True)
 
-            # Componentes de la Demanda Agregada en % del PBI
+            # Componentes de la Demanda Agregada + Ahorro e Inversión (Oferta)
             if not df_orig.empty and {"c_priv", "c_pub", "fbkf", "expo", "impo"}.issubset(df_orig.columns):
                 st.markdown("---")
-                st.subheader("Componentes de la Demanda Agregada (Precios Constantes de 2004)")
+                st.subheader("Componentes de la Demanda Agregada y Fundamentos de Oferta")
                 df_dem = df_orig.copy()
                 df_dem["trimestre"] = df_dem["fecha"].apply(fmt_trim_es)
-                df_dem["xn"] = df_dem["expo"] - df_dem["impo"]
                 for col_c in ["c_priv", "c_pub", "fbkf", "expo", "impo"]:
                     df_dem[f"{col_c}_ia"] = df_dem[col_c].pct_change(4, fill_method=None) * 100.0
                     df_dem[f"{col_c}_pct"] = (df_dem[col_c] / df_dem["pbi"]) * 100.0
-                df_dem["xn_pct"] = (df_dem["xn"] / df_dem["pbi"]) * 100.0
                 df_dem_f = df_dem[(df_dem["fecha"] >= f_ini) & (df_dem["fecha"] <= f_fin_limite)]
 
                 if not df_dem_f.empty:
-                    ult_d = df_dem_f.iloc[-1]
-                    st.markdown(f"**Peso de cada componente sobre el PBI Real — {ult_d['trimestre']}**")
+                    # Selector de trimestre para explorar componentes
+                    trims_disp = df_dem_f["trimestre"].tolist()[::-1]
+                    trim_sel = st.selectbox("Trimestre de referencia para componentes:", options=trims_disp, key="pbi_trim_comp")
+                    fila_t = df_dem_f[df_dem_f["trimestre"] == trim_sel].iloc[0]
+
+                    st.markdown(f"**Peso de cada componente sobre el PBI Real — {trim_sel}**")
                     w1, w2, w3, w4, w5 = st.columns(5)
-                    w1.metric("Consumo Privado", f"{fmt_ar(ult_d['c_priv_pct'], 1)}% PBI")
-                    w2.metric("Consumo Público", f"{fmt_ar(ult_d['c_pub_pct'], 1)}% PBI")
-                    w3.metric("Inversión (FBKF)", f"{fmt_ar(ult_d['fbkf_pct'], 1)}% PBI")
-                    w4.metric("Exportaciones", f"{fmt_ar(ult_d['expo_pct'], 1)}% PBI")
-                    w5.metric("Importaciones", f"{fmt_ar(ult_d['impo_pct'], 1)}% PBI")
+                    w1.metric("Consumo Privado", f"{fmt_ar(fila_t['c_priv_pct'], 1)}% PBI")
+                    w2.metric("Consumo Público", f"{fmt_ar(fila_t['c_pub_pct'], 1)}% PBI")
+                    w3.metric("Inversión (FBKF)", f"{fmt_ar(fila_t['fbkf_pct'], 1)}% PBI")
+                    w4.metric("Exportaciones", f"{fmt_ar(fila_t['expo_pct'], 1)}% PBI")
+                    w5.metric("Importaciones", f"{fmt_ar(fila_t['impo_pct'], 1)}% PBI")
 
                     col_d1, col_d2 = st.columns(2)
                     with col_d1:
                         comp_bar = pd.DataFrame({
                             "Componente": ["Consumo Privado", "Consumo Público", "Inversión (FBKF)", "Exportaciones", "Importaciones"],
-                            "Var_IA": [ult_d["c_priv_ia"], ult_d["c_pub_ia"], ult_d["fbkf_ia"], ult_d["expo_ia"], ult_d["impo_ia"]],
+                            "Var_IA": [fila_t["c_priv_ia"], fila_t["c_pub_ia"], fila_t["fbkf_ia"], fila_t["expo_ia"], fila_t["impo_ia"]],
                         }).dropna().sort_values("Var_IA")
-                        fig_cd = px.bar(
-                            comp_bar, x="Var_IA", y="Componente", orientation="h",
-                            title=f"Variación Interanual por Componente — {ult_d['trimestre']} (%)",
-                            color=comp_bar["Var_IA"] >= 0,
-                            color_discrete_map={True: VERDE, False: TERRACOTA},
-                            text=comp_bar["Var_IA"].apply(lambda v: f"{fmt_ar(v, 1)}%")
-                        )
-                        fig_cd.update_traces(textposition="outside", cliponaxis=False, showlegend=False)
+                        colores_c = [VERDE if v >= 0 else TERRACOTA for v in comp_bar["Var_IA"]]
+                        fig_cd = go.Figure(go.Bar(
+                            x=comp_bar["Var_IA"],
+                            y=comp_bar["Componente"],
+                            orientation="h",
+                            marker_color=colores_c,
+                            text=comp_bar["Var_IA"].apply(lambda v: f"{fmt_ar(v, 1)}%"),
+                            textposition="outside",
+                            cliponaxis=False,
+                            hovertemplate="<b>%{y}</b>: %{x:.1f}% i.a.<extra></extra>"
+                        ))
                         fig_cd.add_vline(x=0, line_color=GRIS, line_width=1)
                         cmin, cmax = float(comp_bar["Var_IA"].min()), float(comp_bar["Var_IA"].max())
-                        cpad = max((cmax - cmin) * 0.25, 3.0)
+                        cpad = max((cmax - cmin) * 0.28, 3.5)
                         fig_cd = estilizar_fig(fig_cd, titulo_x="% interanual", es_fecha=False, horizontal=True, dec_hover=1, sufijo_y="%")
+                        fig_cd.update_layout(title=f"Variación Interanual por Componente — {trim_sel} (%)", showlegend=False)
                         fig_cd.update_xaxes(range=[min(cmin - cpad, -3), max(cmax + cpad, 3)])
-                        fig_cd = _agregar_fuente(fig_cd, "INDEC (Cuentas Nacionales)", margen_b=80, y_pos=-0.22)
                         st.plotly_chart(fig_cd, use_container_width=True)
 
                     with col_d2:
-                        fig_xn = go.Figure()
-                        fig_xn.add_trace(go.Bar(x=df_dem_f["trimestre"], y=df_dem_f["c_priv_pct"], name="Consumo Privado", marker_color=AZUL))
-                        fig_xn.add_trace(go.Bar(x=df_dem_f["trimestre"], y=df_dem_f["c_pub_pct"], name="Consumo Público", marker_color=OCRE))
-                        fig_xn.add_trace(go.Bar(x=df_dem_f["trimestre"], y=df_dem_f["fbkf_pct"], name="Inversión (FBKF)", marker_color=VERDE))
-                        fig_xn.add_trace(go.Bar(x=df_dem_f["trimestre"], y=df_dem_f["xn_pct"], name="Exportaciones Netas (X - M)", marker_color=TERRACOTA))
-                        fig_xn.add_hline(y=0, line_color=GRIS, line_width=1)
-                        fig_xn = estilizar_fig(fig_xn, titulo_x="", titulo_y="% del PBI", es_fecha=False, dec_hover=1, sufijo_y="%")
-                        fig_xn.update_layout(barmode="relative", title="Composición del PBI Real (% del PBI)")
-                        fig_xn.update_xaxes(tickangle=-35)
-                        fig_xn = _agregar_fuente(fig_xn, "INDEC (Cuentas Nacionales)")
-                        st.plotly_chart(fig_xn, use_container_width=True)
+                        # Enfoque de Oferta / Crecimiento: Ahorro Bruto vs Inversión (% PBI) - Banco Mundial
+                        df_ah = cargar_wb_indicador("NY.GDS.TOTL.ZS")
+                        df_inv = cargar_wb_indicador("NE.GDI.TOTL.ZS")
+                        if not df_ah.empty and not df_inv.empty:
+                            df_si = pd.merge(
+                                df_ah.rename(columns={"valor": "ahorro"}),
+                                df_inv.rename(columns={"valor": "inversion"}),
+                                on="anio", how="inner"
+                            )
+                            df_si = df_si[df_si["anio"] >= 2004]
+                            fig_si = go.Figure()
+                            fig_si.add_trace(go.Scatter(x=df_si["anio"].astype(str), y=df_si["ahorro"], name="Ahorro Interno Bruto (% PBI)", mode="lines+markers", line=dict(color=MARINO, width=2.4)))
+                            fig_si.add_trace(go.Scatter(x=df_si["anio"].astype(str), y=df_si["inversion"], name="Inversión Bruta (% PBI)", mode="lines+markers", line=dict(color=VERDE, width=2.4)))
+                            fig_si.add_hline(y=20, line_color=TERRACOTA, line_dash="dot", annotation_text="Ref. 20% PBI")
+                            fig_si = estilizar_fig(fig_si, titulo_x="", titulo_y="% del PBI", es_fecha=False, zoom_y=True, dec_hover=1, sufijo_y="%")
+                            fig_si.update_layout(title="Oferta y Crecimiento: Ahorro Interno vs. Inversión (% del PBI, WDI)")
+                            fig_si.update_xaxes(tickangle=-35)
+                            st.plotly_chart(fig_si, use_container_width=True)
+                        else:
+                            st.info("No respondieron las series de Ahorro e Inversión del Banco Mundial.")
 
-                    # Evolución de Inversión (FBKF) y Consumo Privado + Tablas metodológicas
+                    # Evolución de los 5 componentes como % del PBI (2 filas x 2 columnas)
                     st.markdown("---")
-                    st.subheader("Inversión (FBKF) y Consumo Privado — Evolución y Composición")
+                    st.subheader("Evolución de los Componentes como % del PBI Real")
+
                     col_m1, col_m2 = st.columns(2)
                     with col_m1:
-                        fig_fbkf = go.Figure()
-                        fig_fbkf.add_trace(go.Scatter(x=df_dem_f["trimestre"], y=df_dem_f["fbkf_pct"], name="Inversión (% del PBI)", mode="lines+markers", line=dict(color=VERDE, width=2.5)))
+                        fig_fbkf = go.Figure(go.Scatter(x=df_dem_f["trimestre"], y=df_dem_f["fbkf_pct"], name="Inversión (% PBI)", mode="lines+markers", line=dict(color=VERDE, width=2.5)))
                         fig_fbkf = estilizar_fig(fig_fbkf, titulo_x="", titulo_y="% del PBI", es_fecha=False, zoom_y=True, dec_hover=1, sufijo_y="%")
-                        fig_fbkf.update_layout(title="Tasa de Inversión (FBKF como % del PBI Real)")
+                        fig_fbkf.update_layout(title="Inversión — FBKF (% del PBI Real)")
                         fig_fbkf.update_xaxes(tickangle=-35)
-                        fig_fbkf = _agregar_fuente(fig_fbkf, "INDEC (Cuentas Nacionales)")
                         st.plotly_chart(fig_fbkf, use_container_width=True)
 
-                        st.markdown("**Componentes de la Formación Bruta de Capital Fijo (INDEC)**")
+                        st.markdown("**Componentes de la FBKF (INDEC — Cuadro 6, 3T 2026)**")
                         df_comp_fbkf = pd.DataFrame({
                             "Rubro FBKF": [
-                                "Construcciones",
-                                "Otras construcciones",
                                 "Maquinaria y equipo",
+                                "Construcciones",
                                 "Equipo de transporte",
+                                "Otras construcciones",
                                 "Otros activos fijos"
                             ],
+                            "Peso (3T 2026)": ["42,7%", "34,3%", "14,7%", "6,4%", "1,9%"],
                             "Qué incluye": [
+                                "Bienes de capital nacionales e importados",
                                 "Viviendas residenciales y obras no residenciales",
-                                "Construcción por cuenta propia, agro y pozos petroleros",
-                                "Bienes de capital de origen nacional e importado",
-                                "Vehículos de carga, transporte nacional e importado",
-                                "I+D, recursos biológicos cultivados y exploración minera"
+                                "Vehículos de carga y transporte (nac. e imp.)",
+                                "Cuenta propia, agro y pozos petroleros",
+                                "I+D, recursos biológicos y exploración minera"
                             ]
                         })
                         st.dataframe(df_comp_fbkf, use_container_width=True, hide_index=True)
 
                     with col_m2:
-                        fig_cp = go.Figure()
-                        fig_cp.add_trace(go.Scatter(x=df_dem_f["trimestre"], y=df_dem_f["c_priv_pct"], name="Consumo Privado (% del PBI)", mode="lines+markers", line=dict(color=AZUL, width=2.5)))
+                        fig_cp = go.Figure(go.Scatter(x=df_dem_f["trimestre"], y=df_dem_f["c_priv_pct"], name="Consumo Privado (% PBI)", mode="lines+markers", line=dict(color=AZUL, width=2.5)))
                         fig_cp = estilizar_fig(fig_cp, titulo_x="", titulo_y="% del PBI", es_fecha=False, zoom_y=True, dec_hover=1, sufijo_y="%")
-                        fig_cp.update_layout(title="Consumo Privado como % del PBI Real")
+                        fig_cp.update_layout(title="Consumo Privado (% del PBI Real)")
                         fig_cp.update_xaxes(tickangle=-35)
-                        fig_cp = _agregar_fuente(fig_cp, "INDEC (Cuentas Nacionales)")
                         st.plotly_chart(fig_cp, use_container_width=True)
 
                         st.markdown("**Componentes del Consumo Privado (SCN / INDEC)**")
@@ -734,15 +724,39 @@ with tab_pbi:
                                 "Servicios privados",
                                 "Exclusiones clave"
                             ],
+                            "Peso INDEC": [
+                                "Sin apertura trim.",
+                                "Sin apertura trim.",
+                                "Sin apertura trim.",
+                                "Sin apertura trim.",
+                                "0% (va a FBKF/Ahorro)"
+                            ],
                             "Qué incluye": [
                                 "Alimentos, bebidas, indumentaria, combustibles",
-                                "Electrodomésticos, vehículos y equipamiento del hogar",
-                                "Alquileres efectivos, alquiler imputado y servicios básicos",
-                                "Transporte, salud, educación, restaurantes y turismo",
-                                "No incluye impuestos, compra de vivienda (va a FBKF) ni ahorro financiero"
+                                "Electrodomésticos, vehículos y equipamiento",
+                                "Alquileres efectivos, imputados y servicios",
+                                "Transporte, salud, educación y turismo",
+                                "Impuestos, compra de vivienda y ahorro"
                             ]
                         })
                         st.dataframe(df_comp_cp, use_container_width=True, hide_index=True)
+
+                    col_m3, col_m4 = st.columns(2)
+                    with col_m3:
+                        fig_g = go.Figure(go.Scatter(x=df_dem_f["trimestre"], y=df_dem_f["c_pub_pct"], name="Consumo Público (% PBI)", mode="lines+markers", line=dict(color=OCRE, width=2.5)))
+                        fig_g = estilizar_fig(fig_g, titulo_x="", titulo_y="% del PBI", es_fecha=False, zoom_y=True, dec_hover=1, sufijo_y="%")
+                        fig_g.update_layout(title="Consumo Público (% del PBI Real)")
+                        fig_g.update_xaxes(tickangle=-35)
+                        st.plotly_chart(fig_g, use_container_width=True)
+
+                    with col_m4:
+                        fig_xm = go.Figure()
+                        fig_xm.add_trace(go.Scatter(x=df_dem_f["trimestre"], y=df_dem_f["expo_pct"], name="Exportaciones (% PBI)", mode="lines+markers", line=dict(color=AZUL, width=2.4)))
+                        fig_xm.add_trace(go.Scatter(x=df_dem_f["trimestre"], y=df_dem_f["impo_pct"], name="Importaciones (% PBI)", mode="lines+markers", line=dict(color=TERRACOTA, width=2.4)))
+                        fig_xm = estilizar_fig(fig_xm, titulo_x="", titulo_y="% del PBI", es_fecha=False, zoom_y=True, dec_hover=1, sufijo_y="%")
+                        fig_xm.update_layout(title="Exportaciones e Importaciones (% del PBI Real)")
+                        fig_xm.update_xaxes(tickangle=-35)
+                        st.plotly_chart(fig_xm, use_container_width=True)
 
         # Bloque PIB y PIB per cápita en USD constantes de 2015 (Banco Mundial WDI)
         st.markdown("---")
@@ -755,8 +769,7 @@ with tab_pbi:
             if not df_wb_tot.empty:
                 w_tot_f = df_wb_tot[df_wb_tot["anio"] >= 2004].copy()
                 w_tot_f["val_mm"] = w_tot_f["valor"] / 1e9
-                fig_wt = go.Figure()
-                fig_wt.add_trace(go.Scatter(
+                fig_wt = go.Figure(go.Scatter(
                     x=w_tot_f["anio"].astype(str), y=w_tot_f["val_mm"],
                     mode="lines+markers", name="PIB (USD const. 2015)",
                     line=dict(color=MARINO, width=2.5)
@@ -764,7 +777,6 @@ with tab_pbi:
                 fig_wt = estilizar_fig(fig_wt, titulo_x="", titulo_y="Miles de mill. USD (2015)", es_fecha=False, zoom_y=True, dec_hover=1)
                 fig_wt.update_layout(title="PIB Real de Argentina (USD constantes de 2015)")
                 fig_wt.update_xaxes(tickangle=-35)
-                fig_wt = _agregar_fuente(fig_wt, "Banco Mundial (WDI — NY.GDP.MKTP.KD)")
                 st.plotly_chart(fig_wt, use_container_width=True)
             else:
                 st.info("No respondió la serie de PIB total en USD constantes del Banco Mundial.")
@@ -772,8 +784,7 @@ with tab_pbi:
         with col_w2:
             if not df_wb_pc.empty:
                 w_pc_f = df_wb_pc[df_wb_pc["anio"] >= 2004].copy()
-                fig_wpc = go.Figure()
-                fig_wpc.add_trace(go.Scatter(
+                fig_wpc = go.Figure(go.Scatter(
                     x=w_pc_f["anio"].astype(str), y=w_pc_f["valor"],
                     mode="lines+markers", name="PIB per cápita (USD const. 2015)",
                     line=dict(color=AZUL, width=2.5)
@@ -781,7 +792,6 @@ with tab_pbi:
                 fig_wpc = estilizar_fig(fig_wpc, titulo_x="", titulo_y="USD por habitante (2015)", es_fecha=False, zoom_y=True, dec_hover=0)
                 fig_wpc.update_layout(title="PIB per Cápita de Argentina (USD constantes de 2015)")
                 fig_wpc.update_xaxes(tickangle=-35)
-                fig_wpc = _agregar_fuente(fig_wpc, "Banco Mundial (WDI — NY.GDP.PCAP.KD)")
                 st.plotly_chart(fig_wpc, use_container_width=True)
             else:
                 st.info("No respondió la serie de PIB per cápita en USD constantes del Banco Mundial.")
@@ -821,7 +831,6 @@ with tab_eph:
                 fig_act = estilizar_fig(fig_act, titulo_x="", titulo_y="% pob. total", es_fecha=False, zoom_y=True, dec_hover=1, sufijo_y="%")
                 fig_act.update_layout(title="Tasa de Actividad (%)")
                 fig_act.update_xaxes(tickangle=-35)
-                fig_act = _agregar_fuente(fig_act, "INDEC (EPH — 31 aglomerados)")
                 st.plotly_chart(fig_act, use_container_width=True)
 
         with r1c2:
@@ -830,7 +839,6 @@ with tab_eph:
                 fig_emp = estilizar_fig(fig_emp, titulo_x="", titulo_y="% pob. total", es_fecha=False, zoom_y=True, dec_hover=1, sufijo_y="%")
                 fig_emp.update_layout(title="Tasa de Empleo (%)")
                 fig_emp.update_xaxes(tickangle=-35)
-                fig_emp = _agregar_fuente(fig_emp, "INDEC (EPH — 31 aglomerados)")
                 st.plotly_chart(fig_emp, use_container_width=True)
 
         r2c1, r2c2 = st.columns(2)
@@ -839,7 +847,6 @@ with tab_eph:
             fig_des = estilizar_fig(fig_des, titulo_x="", titulo_y="% de la PEA", es_fecha=False, dec_hover=1, sufijo_y="%")
             fig_des.update_layout(title="Tasa de Desocupación Abierta (%)")
             fig_des.update_xaxes(tickangle=-35)
-            fig_des = _agregar_fuente(fig_des, "INDEC (EPH — 31 aglomerados)")
             st.plotly_chart(fig_des, use_container_width=True)
 
         with r2c2:
@@ -848,5 +855,4 @@ with tab_eph:
                 fig_sub = estilizar_fig(fig_sub, titulo_x="", titulo_y="% de la PEA", es_fecha=False, dec_hover=1, sufijo_y="%")
                 fig_sub.update_layout(title="Tasa de Subocupación Horaria (%)")
                 fig_sub.update_xaxes(tickangle=-35)
-                fig_sub = _agregar_fuente(fig_sub, "INDEC (EPH — 31 aglomerados)")
                 st.plotly_chart(fig_sub, use_container_width=True)
