@@ -9,7 +9,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
-# CSS editorial: centra el contenido simétricamente y alinea la barra de navegación superior
+# CSS editorial: centra el contenido simétricamente y deja espacio limpio debajo del menú superior
 st.markdown(
     """
     <style>
@@ -17,7 +17,7 @@ st.markdown(
             max-width: 1180px !important;
             margin-left: auto !important;
             margin-right: auto !important;
-            padding-top: 1.4rem !important;
+            padding-top: 4.6rem !important;
             padding-left: 2rem !important;
             padding-right: 2rem !important;
             padding-bottom: 3rem !important;
@@ -61,10 +61,13 @@ try:
 except TypeError:
     pg = st.navigation(paginas)
 
-# Franja compacta y equilibrada de filtro temporal arriba del contenido centrado
+# Franja compacta y visible de filtro temporal debajo del menú superior
 col_lbl, col_per, col_ref = st.columns([2.6, 1.5, 0.7], vertical_alignment="center")
 with col_lbl:
-    st.caption(f"Monitor Macroeconómico Argentina  ·  Corte seleccionado: **{fmt_mes_es(st.session_state['f_ini'])} – {fmt_mes_es(st.session_state['f_fin'])}**")
+    st.caption(
+        f"Monitor Macroeconómico Argentina  ·  Corte seleccionado: "
+        f"**{fmt_mes_es(st.session_state['f_ini'])} – {fmt_mes_es(st.session_state['f_fin'])}**"
+    )
 
 with col_per:
     etq_rango = f"Período: {fmt_mes_es(st.session_state['f_ini'])} – {fmt_mes_es(st.session_state['f_fin'])}"
