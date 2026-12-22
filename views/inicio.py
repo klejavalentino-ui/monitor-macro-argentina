@@ -3,28 +3,22 @@ import pandas as pd
 import plotly.graph_objects as go
 
 from utils import (
-    AZUL, MARINO, TERRACOTA, VERDE, GRIS,
-    fmt_ar, fmt_mes_es, fmt_trim_es, obtener_rango_fechas,
-    cargar_ipc_general, cargar_datos_gob, cargar_catalogo_bcra,
-    buscar_id_bcra, cargar_bcra_serie, cargar_tc_mayorista
+    AZUL, MARINO, TERRACOTA,
+    fmt_ar, fmt_mes_es, fmt_trim_es, obtener_rango_fechas, estilizar_fig,
+    cargar_ipc_general, cargar_emae_oficial, cargar_datos_gob,
+    cargar_bcra_serie, cargar_tc_mayorista, cargar_tasa_referencia_ult
 )
 
 st.header("Pulso Macroeconómico — Argentina")
-st.caption("Resumen ejecutivo en vivo | Fuentes oficiales: INDEC, BCRA y Ministerio de Economía")
+st.caption("Elaborado por Valentino Kleja  ·  Resumen ejecutivo en vivo con fuentes oficiales (INDEC, BCRA y MECON)")
 
 f_ini, f_fin_limite = obtener_rango_fechas()
 
-# --- Carga de indicadores cabecera (tolerante a fallos por bloque) ---
+# --- Carga tolerante a fallos de indicadores cabecera ---
 df_ipc_ng, _ = cargar_ipc_general()
+df_emae = cargar_emae_oficial()
 df_tc_global, ult_tc = cargar_tc_mayorista()
-
-try:
-    df_emae = cargar_datos_gob("143.3_NO_PR_2004_A_21,143.3_NO_PR_2004_A_31", start_date="2020-01-01")
-    df_emae.columns = ["fecha", "original", "desest"]
-    df_emae["var_m_desest"] = df_emae["desest"].pct_change(fill_method=None) * 100.0
-    df_emae["var_ia"] = df_emae["original"].pct_change(12, fill_method=None) * 100.0
-except Exception:
-    df_emae = pd.DataFrame()
+nom_tasa, ult_tasa, fecha_tasa = cargar_tasa_referencia_ult()
 
 try:
     df_res = cargar_bcra_serie(1, desde="2023-01-01")
@@ -32,16 +26,6 @@ try:
     fecha_res = df_res.iloc[-1]["fecha"].strftime("%d/%m/%Y") if not df_res.empty else "—"
 except Exception:
     ult_res, fecha_res = None, "—"
-
-try:
-    cat = cargar_catalogo_bcra()
-    id_tasa, _ = buscar_id_bcra(cat, ["tamar", "privados", "tna"], solo_diaria=True)
-    if not id_tasa:
-        id_tasa, _ = buscar_id_bcra(cat, ["badlar", "privados", "tna"], solo_diaria=True)
-    df_tasa = cargar_bcra_serie(id_tasa, desde="2024-01-01") if id_tasa else pd.DataFrame()
-    ult_tasa = float(df_tasa.iloc[-1]["valor"]) if not df_tasa.empty else None
-except Exception:
-    ult_tasa = None
 
 try:
     df_fis = cargar_datos_gob("452.2_RESULTADO_RIO_0_T_18_21,4.4_OGP_2004_T_17", start_date="2023-01-01")
@@ -52,7 +36,7 @@ try:
 except Exception:
     ult_fis = None
 
-# --- Grilla ejecutiva de 6 KPIs (2 filas x 3 columnas) ---
+# --- Grilla ejecutiva de 6 KPIs ---
 r1c1, r1c2, r1c3 = st.columns(3)
 
 if not df_ipc_ng.empty:
@@ -94,9 +78,9 @@ r2c1.metric(
 )
 
 r2c2.metric(
-    "Tasa de Referencia Bancos (TNA)",
+    f"{nom_tasa} (TNA)",
     f"{fmt_ar(ult_tasa, 1)}%" if ult_tasa is not None else "—",
-    delta="TAMAR / BADLAR Privados",
+    delta=f"Al {fecha_tasa}" if ult_tasa is not None else "Sin dato diario",
     delta_color="off"
 )
 
@@ -110,9 +94,9 @@ if ult_fis is not None:
 else:
     r2c3.metric("Resultado Primario", "—")
 
-# --- Panel comparativo rápido: Desinflación vs. Actividad ---
+# --- Panel comparativo: Inflación vs. EMAE con zoom real y tooltips a 2 decimales ---
 st.markdown("---")
-st.subheader("Panorama General: Desinflación y Nivel de Actividad en el Período Seleccionado")
+st.subheader("Panorama General: Desinflación y Nivel de Actividad")
 
 col_g1, col_g2 = st.columns(2)
 
@@ -122,11 +106,9 @@ with col_g1:
         if not ipc_f.empty:
             fig_i = go.Figure()
             fig_i.add_trace(go.Bar(x=ipc_f["fecha"], y=ipc_f["var_mensual"], name="IPC Mensual (%)", marker_color=AZUL))
-            fig_i.add_trace(go.Scatter(x=ipc_f["fecha"], y=ipc_f["mm3"], name="Media Móvil 3M", line=dict(color=TERRACOTA, width=2.4)))
-            fig_i.update_layout(
-                title="Trayectoria de Inflación Mensual (%)",
-                xaxis_title="Mes", yaxis_title="% mensual", hovermode="x unified", height=360
-            )
+            fig_i.add_trace(go.Scatter(x=ipc_f["fecha"], y=ipc_f["mm3"], name="Media Móvil 3M (%)", line=dict(color=TERRACOTA, width=2.5)))
+            fig_i.update_layout(title="Trayectoria de Inflación Mensual (%)")
+            estilizar_fig(fig_i, titulo_x="Período (Mes/Año)", titulo_y="% mensual", dec_hover=2, altura=370)
             st.plotly_chart(fig_i, use_container_width=True)
 
 with col_g2:
@@ -136,20 +118,24 @@ with col_g2:
             fig_a = go.Figure()
             fig_a.add_trace(go.Scatter(
                 x=emae_f["fecha"], y=emae_f["desest"], name="EMAE Desestacionalizado",
-                line=dict(color=MARINO, width=2.5), fill="tozeroy", fillcolor="rgba(29,53,87,0.08)"
+                mode="lines+markers", marker=dict(size=4),
+                line=dict(color=MARINO, width=2.6)
             ))
-            fig_a.update_layout(
-                title="Nivel de Actividad — EMAE Desestacionalizado (Base 2004=100)",
-                xaxis_title="Mes", yaxis_title="Índice (2004=100)", hovermode="x unified", height=360
-            )
+            if "tendencia" in emae_f.columns and emae_f["tendencia"].notna().any():
+                fig_a.add_trace(go.Scatter(
+                    x=emae_f["fecha"], y=emae_f["tendencia"], name="Tendencia-Ciclo",
+                    line=dict(color=TERRACOTA, width=2.0, dash="dash")
+                ))
+            fig_a.update_layout(title="Nivel de Actividad — EMAE Desestacionalizado (Base 2004=100)")
+            estilizar_fig(fig_a, titulo_x="Período (Mes/Año)", titulo_y="Índice (2004=100)", zoom_y=True, dec_hover=2, altura=370)
             st.plotly_chart(fig_a, use_container_width=True)
 
-# --- Accesos directos a las secciones ---
+# --- Accesos directos ---
 st.markdown("---")
 st.subheader("Explorá las secciones del monitor")
 n1, n2, n3, n4, n5 = st.columns(5)
 n1.page_link("views/inflacion.py", label="Inflación y Precios")
-n2.page_link("views/actividad.py", label="Actividad Económica")
+n2.page_link("views/actividad.py", label="Actividad y Empleo")
 n3.page_link("views/monetario.py", label="Monetario y BCRA")
 n4.page_link("views/externo.py", label="Sector Externo")
 n5.page_link("views/fiscal.py", label="Fiscal y Deuda")
