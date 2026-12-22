@@ -15,7 +15,6 @@ st.caption("Fuente oficial: INDEC — Índice de Precios al Consumidor (IPC Naci
 f_ini, f_fin_limite = obtener_rango_fechas()
 df_ipc_ng, df_ipc_raw = cargar_ipc_general()
 
-# Ponderaciones aproximadas de las 12 divisiones COICOP en el IPC Nacional (ENGHo 2004/05, base dic-2016=100)
 PONDERACIONES_IPC_NACIONAL = {
     "alimentos y bebidas no alcoholicas": 26.9,
     "transporte": 11.0,
@@ -190,19 +189,31 @@ with tab_div:
                 ng_val = float(ng_row[col_met].iloc[0]) if not ng_row.empty and pd.notna(ng_row[col_met].iloc[0]) else None
 
                 colores_div = [TERRACOTA if (ng_val is not None and v > ng_val) else AZUL for v in df_div_m[col_met]]
+                etiquetas_div = df_div_m[col_met].apply(lambda v: f"{fmt_ar(v, 1)}%")
+
                 fig_div = go.Figure(go.Bar(
-                    x=df_div_m[col_met], y=df_div_m["descripcion"], orientation="h",
-                    name="", marker_color=colores_div,
-                    text=df_div_m[col_met].apply(lambda v: f"{fmt_ar(v, 1)}%"),
-                    textposition="outside"
+                    x=df_div_m[col_met],
+                    y=df_div_m["descripcion"],
+                    orientation="h",
+                    name="",
+                    marker_color=colores_div,
+                    text=etiquetas_div,
+                    textposition="outside",
+                    customdata=etiquetas_div,
+                    hovertemplate="%{customdata}<extra></extra>"
                 ))
                 if ng_val is not None:
-                    fig_div.add_vline(
-                        x=ng_val, line_dash="dash", line_color=MARINO,
-                        annotation_text=f"Nivel General: {fmt_ar(ng_val, 1)}%", annotation_position="top right"
+                    fig_div.add_vline(x=ng_val, line_dash="dash", line_color=MARINO, line_width=2)
+                    fig_div.add_annotation(
+                        x=ng_val, y=1.03, yref="paper", yanchor="bottom",
+                        text=f"Nivel General: {fmt_ar(ng_val, 1)}%",
+                        showarrow=False,
+                        font=dict(color="#FFFFFF", size=12),
+                        bgcolor=MARINO, borderpad=5
                     )
                 fig_div.update_layout(title=f"{metrica_div} por División — {fmt_mes_es(pd.Timestamp(mes_sel_div))}")
-                estilizar_fig(fig_div, titulo_x=metrica_div, horizontal=True, dec_hover=2, sufijo_y="%", altura=490)
+                estilizar_fig(fig_div, titulo_x=metrica_div, horizontal=True, dec_hover=1, sufijo_y="%", altura=520)
+                fig_div.update_layout(margin=dict(t=90, b=42, l=50, r=35))
                 st.plotly_chart(fig_div, use_container_width=True)
 
                 # --- Ponderadores y Encuesta Base (ENGHo) ---
@@ -215,11 +226,17 @@ with tab_div:
                 col_w1, col_w2 = st.columns([1.35, 1.0])
                 with col_w1:
                     df_peso = df_div_m.dropna(subset=["ponderacion"]).sort_values("ponderacion")
+                    etq_peso = df_peso["ponderacion"].apply(lambda v: f"{fmt_ar(v, 1)}%")
                     fig_peso = go.Figure(go.Bar(
-                        x=df_peso["ponderacion"], y=df_peso["descripcion"], orientation="h",
-                        name="", marker_color=MARINO,
-                        text=df_peso["ponderacion"].apply(lambda v: f"{fmt_ar(v, 1)}%"),
-                        textposition="outside"
+                        x=df_peso["ponderacion"],
+                        y=df_peso["descripcion"],
+                        orientation="h",
+                        name="",
+                        marker_color=MARINO,
+                        text=etq_peso,
+                        textposition="outside",
+                        customdata=etq_peso,
+                        hovertemplate="%{customdata}<extra></extra>"
                     ))
                     fig_peso.update_layout(title="Peso de cada División en la Canasta Nacional (%)")
                     estilizar_fig(fig_peso, titulo_x="Ponderación (%)", horizontal=True, dec_hover=1, sufijo_y="%", altura=440)
@@ -253,7 +270,7 @@ with tab_div:
                 })
                 st.dataframe(tabla_div, use_container_width=True, hide_index=True)
 
-                # --- Seguimiento Histórico (construido con go.Scatter para tooltips limpios) ---
+                # --- Seguimiento Histórico ---
                 st.markdown("---")
                 st.subheader("Seguimiento Histórico y Brecha de Precios Relativos")
 
@@ -295,10 +312,11 @@ with tab_may:
                 ipim_f = df_ipim.dropna(subset=["var_mensual"]).tail(24)
 
             ult_ip = ipim_f.iloc[-1]
-            m1, m2, m3 = st.columns(3)
+            m1, m2, m3, m4 = st.columns(4)
             m1.metric("Último dato oficial IPIM", fmt_mes_es(ult_ip["fecha"]))
-            m2.metric("Mayorista mensual (IPIM)", f"{fmt_ar(ult_ip['var_mensual'])}%")
-            m3.metric("Mayorista interanual", f"{fmt_ar(ult_ip['var_interanual'])}%")
+            m2.metric("Mayorista mensual (IPIM)", f"{fmt_ar(ult_ip['var_mensual'], 1)}%")
+            m3.metric("Mayorista interanual", f"{fmt_ar(ult_ip['var_interanual'], 1)}%")
+            m4.metric("Acumulada del año", f"{fmt_ar(ult_ip.get('var_acumulada'), 1)}%")
 
             ipc_f = df_ipc_ng[(df_ipc_ng["fecha"] >= f_ini) & (df_ipc_ng["fecha"] <= f_fin_limite)].dropna(subset=["var_mensual"])
             comp_p = pd.merge(
@@ -310,6 +328,7 @@ with tab_may:
                 fig_ipim = go.Figure()
                 fig_ipim.add_trace(go.Scatter(x=comp_p["fecha"], y=comp_p["Minorista (IPC)"], name="Minorista (IPC)", line=dict(color=AZUL, width=2.4)))
                 fig_ipim.add_trace(go.Scatter(x=comp_p["fecha"], y=comp_p["Mayorista (IPIM)"], name="Mayorista (IPIM)", line=dict(color=OCRE, width=2.4)))
+                fig_ipim.add_hline(y=0, line_color=GRIS, line_width=1)
                 fig_ipim.update_layout(title="Precios Mayoristas (IPIM) vs. Minoristas (IPC) — Variación Mensual (%)")
                 estilizar_fig(fig_ipim, titulo_y="% mensual", dec_hover=2)
                 st.plotly_chart(fig_ipim, use_container_width=True)
@@ -318,15 +337,17 @@ with tab_may:
                 fig_ni = go.Figure()
                 fig_ni.add_trace(go.Bar(x=ipim_f["fecha"], y=ipim_f["nac_m"], name="Productos Nacionales (%)", marker_color=AZUL))
                 fig_ni.add_trace(go.Bar(x=ipim_f["fecha"], y=ipim_f["imp_m"], name="Productos Importados (%)", marker_color=TERRACOTA))
+                fig_ni.add_hline(y=0, line_color=GRIS, line_width=1)
                 fig_ni.update_layout(barmode="group", title="IPIM: Productos Nacionales vs. Importados — Variación Mensual (%)")
                 estilizar_fig(fig_ni, titulo_y="% mensual", dec_hover=2)
                 st.plotly_chart(fig_ni, use_container_width=True)
 
-            with st.expander("¿Por qué seguir los Precios Mayoristas (IPIM) junto al IPC?"):
+            with st.expander("Metodología SIPM: diferencias entre IPIM, IPIB e IPP y ponderaciones (INDEC — Base 1993, ref. dic-2015=100)"):
                 st.markdown(
-                    "El **Índice de Precios Internos al por Mayor (IPIM — Base dic-2015 = 100)** mide la evolución promedio de los precios a los que "
-                    "el productor local y el importador directo venden sus productos en el mercado doméstico (sin servicios personales). "
-                    "Al tener una ponderación mucho más alta de bienes transables e insumos importados, funciona como un **termómetro adelantado** de las presiones de costos sobre los bienes del IPC."
+                    "- **IPIM (Índice de Precios Internos al por Mayor):** Mide los precios de productos nacionales e importados vendidos en el mercado interno, **incluyendo impuestos** (IVA, internos y combustibles, netos de subsidios). Excluye exportaciones.\n"
+                    "- **IPIB (Índice de Precios Internos Básicos al por Mayor):** Igual cobertura que el IPIM, pero **sin impuestos**, permitiendo aislar cambios tributarios de decisiones del productor.\n"
+                    "- **IPP (Índice de Precios Básicos del Productor):** Mide solo producción local (excluye importados, incluye exportaciones) **sin impuestos**.\n"
+                    "- **Ponderaciones oficiales del IPIM (Base 1993):** **Productos Nacionales 92,71%** (Manufacturados 71,49%, Primarios 19,36% y Energía eléctrica 1,86%) y **Productos Importados 7,29%**."
                 )
     except Exception:
         st.error("Ocurrió un inconveniente al cargar Precios Mayoristas (IPIM).")
