@@ -1,11 +1,10 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
-import plotly.express as px
 import plotly.graph_objects as go
 
 from utils import (
-    AZUL, MARINO, TERRACOTA, OCRE, VERDE, GRIS,
+    AZUL, MARINO, TERRACOTA, OCRE, VERDE, GRIS, BORDO,
     norm, fmt_ar, fmt_mes_es, obtener_rango_fechas, estilizar_fig,
     cargar_ipc_general, cargar_ipc_categorias, cargar_ipim_mayorista
 )
@@ -16,7 +15,7 @@ st.caption("Fuente oficial: INDEC — Índice de Precios al Consumidor (IPC Naci
 f_ini, f_fin_limite = obtener_rango_fechas()
 df_ipc_ng, df_ipc_raw = cargar_ipc_general()
 
-# Ponderadores oficiales aproximados de las 12 divisiones COICOP en el IPC Nacional (ENGHo 2004/05, base dic-2016=100)
+# Ponderaciones aproximadas de las 12 divisiones COICOP en el IPC Nacional (ENGHo 2004/05, base dic-2016=100)
 PONDERACIONES_IPC_NACIONAL = {
     "alimentos y bebidas no alcoholicas": 26.9,
     "transporte": 11.0,
@@ -75,12 +74,13 @@ with tab_gen:
                     st.plotly_chart(fig_ipc_m, use_container_width=True)
 
                 with col_i2:
-                    fig_ipc_ia = px.line(
-                        ipc_f.dropna(subset=["var_interanual"]),
-                        x="fecha", y="var_interanual",
-                        title="IPC Nivel General — Variación Interanual (%)",
-                        color_discrete_sequence=[TERRACOTA]
-                    )
+                    ipc_ia_df = ipc_f.dropna(subset=["var_interanual"])
+                    fig_ipc_ia = go.Figure()
+                    fig_ipc_ia.add_trace(go.Scatter(
+                        x=ipc_ia_df["fecha"], y=ipc_ia_df["var_interanual"],
+                        name="IPC Interanual (%)", line=dict(color=TERRACOTA, width=2.5)
+                    ))
+                    fig_ipc_ia.update_layout(title="IPC Nivel General — Variación Interanual (%)")
                     estilizar_fig(fig_ipc_ia, titulo_y="% interanual", dec_hover=2)
                     st.plotly_chart(fig_ipc_ia, use_container_width=True)
 
@@ -91,7 +91,7 @@ with tab_gen:
                         "Sirve para ver la tendencia real de fondo eliminando saltos puntuales de un solo mes."
                     )
 
-                # --- Categorías: Barras verticales agrupadas con selector interactivo ---
+                # --- Categorías: Núcleo, Estacional y Regulados ---
                 st.markdown("---")
                 st.subheader("Evolución por Categorías: Núcleo, Estacional y Regulados")
 
@@ -99,11 +99,11 @@ with tab_gen:
                 if not df_cats.empty:
                     cats_f = df_cats[(df_cats["fecha"] >= f_ini) & (df_cats["fecha"] <= f_fin_limite)].copy()
                     col_opt1, col_opt2 = st.columns([1.6, 1.0])
-                    opciones_cat = [c for c in ["IPC Núcleo", "Regulados", "Estacional", "Nivel General"] if f"{c}_m" in df_cats.columns]
+                    opciones_cat = [c for c in ["IPC Núcleo", "Estacional", "Regulados", "Nivel General"] if f"{c}_m" in df_cats.columns]
                     sel_cats = col_opt1.multiselect(
                         "Seleccioná las categorías a comparar:",
                         options=opciones_cat,
-                        default=[c for c in ["IPC Núcleo", "Regulados", "Estacional"] if c in opciones_cat]
+                        default=[c for c in ["IPC Núcleo", "Estacional", "Regulados"] if c in opciones_cat]
                     )
                     tipo_var_cat = col_opt2.radio("Variación:", ["Mensual (%)", "Interanual (%)"], horizontal=True)
                     suf = "_m" if "Mensual" in tipo_var_cat else "_ia"
@@ -122,8 +122,8 @@ with tab_gen:
 
                         colores_cat = {
                             "IPC Núcleo": MARINO,
-                            "Regulados": TERRACOTA,
                             "Estacional": VERDE,
+                            "Regulados": TERRACOTA,
                             "Nivel General": GRIS,
                         }
                         fig_cat = go.Figure()
@@ -143,11 +143,17 @@ with tab_gen:
                 else:
                     st.info("Las series de categorías (Núcleo, Estacional y Regulados) no respondieron en esta consulta.")
 
-                with st.expander("¿Qué mide cada categoría del IPC?"):
+                with st.expander("Definición oficial de las categorías del IPC y su peso en la canasta (INDEC — Metodología N° 32)"):
                     st.markdown(
-                        "- **IPC Núcleo (~68% de la canasta):** Bienes y servicios sin fuerte estacionalidad ni regulación estatal. Marca la inercia inflacionaria de fondo.\n"
-                        "- **Regulados (~21%):** Tarifas de luz, gas, agua, transporte público, prepagas, educación formal y combustibles.\n"
-                        "- **Estacionales (~11%):** Frutas, verduras, indumentaria y turismo, con fuertes subas y bajas según la época del año."
+                        "Los porcentajes indican la **ponderación aproximada que representa cada categoría dentro de la canasta total del IPC Nacional** "
+                        "(ENGHo 2004/05 actualizada a precios de diciembre 2015, base dic-2016 = 100):\n\n"
+                        "- **IPC Núcleo (~68,3% de la canasta total):** Comprende el resto de los grupos del IPC una vez excluidos los bienes y servicios estacionales y regulados. "
+                        "Refleja la trayectoria subyacente de los precios sin shocks climáticos/estacionales ni ajustes tarifarios o impositivos.\n"
+                        "- **Regulados (~20,8% de la canasta total):** Bienes y servicios cuyos precios están sujetos a regulación o tienen alto componente impositivo: "
+                        "combustibles para la vivienda, electricidad, agua y servicios sanitarios, sistemas de salud y servicios auxiliares, transporte público de pasajeros, "
+                        "funcionamiento y mantenimiento de vehículos, correo, teléfono, educación formal y cigarrillos y accesorios.\n"
+                        "- **Estacional (~10,9% de la canasta total):** Bienes y servicios con comportamiento estacional —principalmente frutas, verduras, ropa exterior, "
+                        "transporte por turismo y alojamiento y excursiones— que registran alzas y bajas marcadas según la época del año."
                     )
     except Exception:
         st.error("Ocurrió un inconveniente al graficar IPC General y Categorías.")
@@ -186,7 +192,7 @@ with tab_div:
                 colores_div = [TERRACOTA if (ng_val is not None and v > ng_val) else AZUL for v in df_div_m[col_met]]
                 fig_div = go.Figure(go.Bar(
                     x=df_div_m[col_met], y=df_div_m["descripcion"], orientation="h",
-                    marker_color=colores_div,
+                    name="", marker_color=colores_div,
                     text=df_div_m[col_met].apply(lambda v: f"{fmt_ar(v, 1)}%"),
                     textposition="outside"
                 ))
@@ -196,10 +202,10 @@ with tab_div:
                         annotation_text=f"Nivel General: {fmt_ar(ng_val, 1)}%", annotation_position="top right"
                     )
                 fig_div.update_layout(title=f"{metrica_div} por División — {fmt_mes_es(pd.Timestamp(mes_sel_div))}")
-                estilizar_fig(fig_div, titulo_x=metrica_div, horizontal=True, dec_hover=2, altura=490)
+                estilizar_fig(fig_div, titulo_x=metrica_div, horizontal=True, dec_hover=2, sufijo_y="%", altura=490)
                 st.plotly_chart(fig_div, use_container_width=True)
 
-                # --- BLOQUE NUEVO: Ponderación de cada División y Encuesta Base (ENGHo) ---
+                # --- Ponderadores y Encuesta Base (ENGHo) ---
                 st.markdown("---")
                 st.subheader("¿Cuánto pesa cada división en el IPC? — Ponderadores y Encuesta Base")
 
@@ -211,12 +217,12 @@ with tab_div:
                     df_peso = df_div_m.dropna(subset=["ponderacion"]).sort_values("ponderacion")
                     fig_peso = go.Figure(go.Bar(
                         x=df_peso["ponderacion"], y=df_peso["descripcion"], orientation="h",
-                        marker_color=MARINO,
+                        name="", marker_color=MARINO,
                         text=df_peso["ponderacion"].apply(lambda v: f"{fmt_ar(v, 1)}%"),
                         textposition="outside"
                     ))
                     fig_peso.update_layout(title="Peso de cada División en la Canasta Nacional (%)")
-                    estilizar_fig(fig_peso, titulo_x="Ponderación (%)", horizontal=True, dec_hover=1, altura=440)
+                    estilizar_fig(fig_peso, titulo_x="Ponderación (%)", horizontal=True, dec_hover=1, sufijo_y="%", altura=440)
                     st.plotly_chart(fig_peso, use_container_width=True)
 
                 with col_w2:
@@ -227,10 +233,9 @@ with tab_div:
                         "(Metodología N° 32 del INDEC).\n\n"
                         "- **Peso regional del Total Nacional:** GBA **44,7%**, Pampeana **34,2%**, NOA **6,9%**, Cuyo **5,2%**, Patagonia **4,6%** y NEA **4,5%**.\n"
                         "- **Por qué importa:** **Alimentos (26,9%)** pesa casi 12 veces más que **Educación (2,3%)**. Por eso una suba alta en una división chica incide mucho menos en el dato mensual que un movimiento moderado en Alimentos o Transporte.\n"
-                        "- **Debate 2026 (ENGHo 2017/18):** La migración a la canasta más reciente —donde bajaría el peso de Alimentos y subiría el de Servicios, Vivienda y Transporte— sigue postergada."
+                        "- **Debate ENGHo 2017/18:** La migración a la encuesta más reciente —donde baja el peso de Alimentos y sube el de Servicios, Vivienda y Transporte— sigue pendiente de implementación."
                     )
 
-                # Tabla completa con Ponderación e Incidencia aproximada
                 tabla_div = df_div_m[["descripcion", "ponderacion", "var_mensual", "incidencia_aprox", "var_interanual"]].sort_values("var_mensual", ascending=False).copy()
                 ng_m_val = float(ng_row["var_mensual"].iloc[0]) if not ng_row.empty and pd.notna(ng_row["var_mensual"].iloc[0]) else None
                 if ng_m_val is not None:
@@ -248,7 +253,7 @@ with tab_div:
                 })
                 st.dataframe(tabla_div, use_container_width=True, hide_index=True)
 
-                # --- Seguimiento Histórico y Brecha de Precios Relativos (sin TypeError) ---
+                # --- Seguimiento Histórico (construido con go.Scatter para tooltips limpios) ---
                 st.markdown("---")
                 st.subheader("Seguimiento Histórico y Brecha de Precios Relativos")
 
@@ -257,16 +262,22 @@ with tab_div:
                 sel_divs = st.multiselect("Elegí divisiones para comparar su evolución mensual:", options=todas_divs, default=defaults_div)
 
                 if sel_divs:
-                    sub_ev = df_div[df_div["descripcion"].isin(sel_divs)].copy()
-                    fig_ev = px.line(
-                        sub_ev, x="fecha", y="var_mensual", color="descripcion",
-                        title="Evolución Mensual de las Divisiones Seleccionadas (%)"
-                    )
+                    paleta_div = [AZUL, TERRACOTA, VERDE, OCRE, BORDO, "#457B9D", "#6D597A"]
+                    fig_ev = go.Figure()
+                    for idx_d, nom_d in enumerate(sel_divs):
+                        sub_d = df_div[df_div["descripcion"] == nom_d].sort_values("fecha")
+                        fig_ev.add_trace(go.Scatter(
+                            x=sub_d["fecha"], y=sub_d["var_mensual"],
+                            name=nom_d, mode="lines",
+                            line=dict(color=paleta_div[idx_d % len(paleta_div)], width=2.2)
+                        ))
                     ipc_ref = df_ipc_ng[(df_ipc_ng["fecha"] >= f_ini) & (df_ipc_ng["fecha"] <= f_fin_limite)].dropna(subset=["var_mensual"])
                     fig_ev.add_trace(go.Scatter(
                         x=ipc_ref["fecha"], y=ipc_ref["var_mensual"],
-                        name="Nivel General", line=dict(color=MARINO, width=2.2, dash="dot")
+                        name="Nivel General", mode="lines",
+                        line=dict(color=MARINO, width=2.3, dash="dot")
                     ))
+                    fig_ev.update_layout(title="Evolución Mensual de las Divisiones Seleccionadas (%)")
                     estilizar_fig(fig_ev, titulo_y="% mensual", dec_hover=2)
                     st.plotly_chart(fig_ev, use_container_width=True)
     except Exception:
@@ -281,41 +292,41 @@ with tab_may:
         else:
             ipim_f = df_ipim[(df_ipim["fecha"] >= f_ini) & (df_ipim["fecha"] <= f_fin_limite)].dropna(subset=["var_mensual"])
             if ipim_f.empty:
-                st.warning("No hay datos de IPIM para el período seleccionado.")
-            else:
-                ult_ip = ipim_f.iloc[-1]
-                m1, m2, m3 = st.columns(3)
-                m1.metric("Último dato oficial IPIM", fmt_mes_es(ult_ip["fecha"]))
-                m2.metric("Mayorista mensual (IPIM)", f"{fmt_ar(ult_ip['var_mensual'])}%")
-                m3.metric("Mayorista interanual", f"{fmt_ar(ult_ip['var_interanual'])}%")
+                ipim_f = df_ipim.dropna(subset=["var_mensual"]).tail(24)
 
-                ipc_f = df_ipc_ng[(df_ipc_ng["fecha"] >= f_ini) & (df_ipc_ng["fecha"] <= f_fin_limite)].dropna(subset=["var_mensual"])
-                comp_p = pd.merge(
-                    ipc_f[["fecha", "var_mensual"]].rename(columns={"var_mensual": "Minorista (IPC)"}),
-                    ipim_f[["fecha", "var_mensual"]].rename(columns={"var_mensual": "Mayorista (IPIM)"}),
-                    on="fecha", how="inner"
+            ult_ip = ipim_f.iloc[-1]
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Último dato oficial IPIM", fmt_mes_es(ult_ip["fecha"]))
+            m2.metric("Mayorista mensual (IPIM)", f"{fmt_ar(ult_ip['var_mensual'])}%")
+            m3.metric("Mayorista interanual", f"{fmt_ar(ult_ip['var_interanual'])}%")
+
+            ipc_f = df_ipc_ng[(df_ipc_ng["fecha"] >= f_ini) & (df_ipc_ng["fecha"] <= f_fin_limite)].dropna(subset=["var_mensual"])
+            comp_p = pd.merge(
+                ipc_f[["fecha", "var_mensual"]].rename(columns={"var_mensual": "Minorista (IPC)"}),
+                ipim_f[["fecha", "var_mensual"]].rename(columns={"var_mensual": "Mayorista (IPIM)"}),
+                on="fecha", how="inner"
+            )
+            if not comp_p.empty:
+                fig_ipim = go.Figure()
+                fig_ipim.add_trace(go.Scatter(x=comp_p["fecha"], y=comp_p["Minorista (IPC)"], name="Minorista (IPC)", line=dict(color=AZUL, width=2.4)))
+                fig_ipim.add_trace(go.Scatter(x=comp_p["fecha"], y=comp_p["Mayorista (IPIM)"], name="Mayorista (IPIM)", line=dict(color=OCRE, width=2.4)))
+                fig_ipim.update_layout(title="Precios Mayoristas (IPIM) vs. Minoristas (IPC) — Variación Mensual (%)")
+                estilizar_fig(fig_ipim, titulo_y="% mensual", dec_hover=2)
+                st.plotly_chart(fig_ipim, use_container_width=True)
+
+            if "nac_m" in ipim_f.columns and "imp_m" in ipim_f.columns and ipim_f["imp_m"].notna().any():
+                fig_ni = go.Figure()
+                fig_ni.add_trace(go.Bar(x=ipim_f["fecha"], y=ipim_f["nac_m"], name="Productos Nacionales (%)", marker_color=AZUL))
+                fig_ni.add_trace(go.Bar(x=ipim_f["fecha"], y=ipim_f["imp_m"], name="Productos Importados (%)", marker_color=TERRACOTA))
+                fig_ni.update_layout(barmode="group", title="IPIM: Productos Nacionales vs. Importados — Variación Mensual (%)")
+                estilizar_fig(fig_ni, titulo_y="% mensual", dec_hover=2)
+                st.plotly_chart(fig_ni, use_container_width=True)
+
+            with st.expander("¿Por qué seguir los Precios Mayoristas (IPIM) junto al IPC?"):
+                st.markdown(
+                    "El **Índice de Precios Internos al por Mayor (IPIM — Base dic-2015 = 100)** mide la evolución promedio de los precios a los que "
+                    "el productor local y el importador directo venden sus productos en el mercado doméstico (sin servicios personales). "
+                    "Al tener una ponderación mucho más alta de bienes transables e insumos importados, funciona como un **termómetro adelantado** de las presiones de costos sobre los bienes del IPC."
                 )
-                if not comp_p.empty:
-                    fig_ipim = px.line(
-                        comp_p, x="fecha", y=["Minorista (IPC)", "Mayorista (IPIM)"],
-                        title="Precios Mayoristas (IPIM) vs. Minoristas (IPC) — Variación Mensual (%)",
-                        color_discrete_map={"Minorista (IPC)": AZUL, "Mayorista (IPIM)": OCRE}
-                    )
-                    estilizar_fig(fig_ipim, titulo_y="% mensual", dec_hover=2)
-                    st.plotly_chart(fig_ipim, use_container_width=True)
-
-                if "nac_m" in ipim_f.columns and "imp_m" in ipim_f.columns and ipim_f["imp_m"].notna().any():
-                    fig_ni = go.Figure()
-                    fig_ni.add_trace(go.Bar(x=ipim_f["fecha"], y=ipim_f["nac_m"], name="Productos Nacionales (%)", marker_color=AZUL))
-                    fig_ni.add_trace(go.Bar(x=ipim_f["fecha"], y=ipim_f["imp_m"], name="Productos Importados (%)", marker_color=TERRACOTA))
-                    fig_ni.update_layout(barmode="group", title="IPIM: Productos Nacionales vs. Importados — Variación Mensual (%)")
-                    estilizar_fig(fig_ni, titulo_y="% mensual", dec_hover=2)
-                    st.plotly_chart(fig_ni, use_container_width=True)
-
-                with st.expander("¿Por qué seguir los Precios Mayoristas (IPIM) junto al IPC?"):
-                    st.markdown(
-                        "El **IPIM** mide los precios a salida de fábrica e importados (sin incluir servicios personales). "
-                        "Al ser mucho más sensible al tipo de cambio y a los costos industriales, funciona como un **indicador adelantado** de futuras presiones —o alivios— sobre el precio de los bienes en góndola."
-                    )
     except Exception:
         st.error("Ocurrió un inconveniente al cargar Precios Mayoristas (IPIM).")
