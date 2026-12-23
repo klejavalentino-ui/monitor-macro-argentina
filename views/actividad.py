@@ -431,8 +431,29 @@ def _render_indice_mensual(df, titulo_ind, key_prefix):
 
 
 # ------------------------------------------------------------------
-# 2. PESTAÑAS DE ACTIVIDAD Y EMPLEO
+# 2. PESTAÑAS DE ACTIVIDAD Y EMPLEO (PRECARGA CONCURRENTE)
 # ------------------------------------------------------------------
+from concurrent.futures import ThreadPoolExecutor
+
+with ThreadPoolExecutor(max_workers=8) as _ex:
+    _futs = [
+        _ex.submit(cargar_emae_oficial),
+        _ex.submit(cargar_emae_sectores_oficial),
+        _ex.submit(cargar_pbi_completo),
+        _ex.submit(cargar_indice_mensual_indec, "IPI"),
+        _ex.submit(cargar_indice_mensual_indec, "ISAC"),
+        _ex.submit(cargar_eph_oficial),
+        _ex.submit(cargar_wb_indicador, "NY.GDS.TOTL.ZS"),
+        _ex.submit(cargar_wb_indicador, "NE.GDI.TOTL.ZS"),
+        _ex.submit(cargar_wb_indicador, "NY.GDP.MKTP.KD"),
+        _ex.submit(cargar_wb_indicador, "NY.GDP.PCAP.KD"),
+    ]
+    for _f in _futs:
+        try:
+            _f.result()
+        except Exception:
+            pass
+
 tab_emae, tab_pbi, tab_ipi, tab_isac, tab_eph = st.tabs([
     "EMAE y Sectores",
     "PBI y Demanda Agregada",
