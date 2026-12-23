@@ -2,12 +2,14 @@ import io
 import re
 import datetime
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urljoin
 
 import streamlit as st
 import pandas as pd
 import numpy as np
 import requests
+from requests.adapters import HTTPAdapter
 import urllib3
 from bs4 import BeautifulSoup
 
@@ -19,6 +21,20 @@ URL_SERIES_DG = "https://apis.datos.gob.ar/series/api/series/"
 URL_SEARCH_DG = "https://apis.datos.gob.ar/series/api/search/"
 URL_SIPM_INDEC = "https://www.indec.gob.ar/ftp/cuadros/economia/series_sipm_dic2015.xls"
 URL_IPC_CAT_173 = "https://infra.datos.gob.ar/catalog/sspm/dataset/173/distribution/173.1/download/ipc-categorias-tasas-variacionmensual-basedic-2016.csv"
+URL_IMIG_MENSUAL = "https://infra.datos.gob.ar/catalog/sspm/dataset/452/distribution/452.3/download/imig-mensual.csv"
+URL_FINANZAS_MENSUAL = "https://www.argentina.gob.ar/economia/finanzas/datos-mensuales"
+
+# TTLs de caché diferenciados por frecuencia de publicación oficial
+TTL_DIARIO = 14400       # 4 horas (BCRA diario: TC, Reservas, Tasas, BM, ITCRM)
+TTL_MENSUAL = 43200      # 12 horas (INDEC/MECON mensual: IPC, EMAE, ICA, IMIG, Deuda, Balance)
+TTL_TRIMESTRAL = 86400   # 24 horas (Trimestral/Anual: PBI, Balanza de Pagos, Países, Volúmenes, EPH)
+
+# Sesión HTTP compartida con Keep-Alive y pool de conexiones para acelerar descargas
+SESSION = requests.Session()
+SESSION.headers.update(HEADERS)
+_adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+SESSION.mount("https://", _adapter)
+SESSION.mount("http://", _adapter)
 
 HOY = datetime.date.today()
 HOY_STR = HOY.strftime("%Y-%m-%d")
@@ -274,10 +290,12 @@ def estilizar_fig(
 # ------------------------------------------------------------------
 # 2. CONECTORES OFICIALES CON CACHÉ
 # ------------------------------------------------------------------
-@st.cache_data(ttl=3600)
-def cargar_datos_gob(ids_str, start_date="2016-12-01"):
-    params = {"ids": ids_str, "start_date": start_date, "limit": 1000, "format": "csv"}
-    r = requests.get(URL_SERIES_DG, params=params, headers=HEADERS, timeout=35)
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_datos_gob(ids_str, start_date="2016-12-01", collapse=None, limit=1000):
+    params = {"ids": ids_str, "start_date": start_date, "limit": limit, "format": "csv"}
+    if collapse:
+        params["collapse"] = collapse
+    r = SESSION.get(URL_SERIES_DG, params=params, timeout=30)
     r.raise_for_status()
     df = pd.read_csv(io.StringIO(r.text), parse_dates=[0])
     col_f = df.columns[0]
@@ -286,11 +304,11 @@ def cargar_datos_gob(ids_str, start_date="2016-12-01"):
         df[c] = pd.to_numeric(df[c], errors="coerce")
     return df.dropna(subset=[col_f]).sort_values(col_f).reset_index(drop=True)
 
-@st.cache_data(ttl=3600)
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
 def buscar_id_dg_vigente(query, incluir=None, excluir=None, min_fin="2024-01-01"):
     """Busca en apis.datos.gob.ar/series/api/search/ y devuelve el ID más actualizado que cumpla los filtros."""
     try:
-        r = requests.get(URL_SEARCH_DG, params={"q": query, "limit": 40}, headers=HEADERS, timeout=25)
+        r = SESSION.get(URL_SEARCH_DG, params={"q": query, "limit": 40}, timeout=20)
         if r.status_code != 200:
             return None
         hits = []
@@ -411,7 +429,7 @@ def _parsear_fecha_fila_indec(c0, c1, anio_actual):
 # ------------------------------------------------------------------
 # 3. INFLACIÓN: IPC GENERAL, DIVISIONES, CATEGORÍAS Y SIPM (IPIM/IPIB/IPP)
 # ------------------------------------------------------------------
-@st.cache_data(ttl=3600)
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
 def cargar_ipc_indec_completo():
     url = "https://www.indec.gob.ar/ftp/cuadros/economia/serie_ipc_divisiones.csv"
     r = requests.get(url, headers=HEADERS, verify=False, timeout=35)
@@ -443,7 +461,7 @@ def cargar_ipc_indec_completo():
     df["var_interanual"] = a_num_smart(df[col_via]) if col_via else np.nan
     return df.dropna(subset=["fecha"]).sort_values("fecha").reset_index(drop=True)
 
-@st.cache_data(ttl=3600)
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
 def cargar_ipc_general():
     try:
         df_raw = cargar_ipc_indec_completo()
@@ -464,7 +482,7 @@ def cargar_ipc_general():
         except Exception:
             return pd.DataFrame(), pd.DataFrame()
 
-@st.cache_data(ttl=3600)
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
 def cargar_ipc_categorias():
     candidatos = []
     try:
@@ -696,7 +714,7 @@ def _leer_sipm_hoja_universal(raw):
                     return df_h
     return pd.DataFrame()
 
-@st.cache_data(ttl=3600)
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
 def cargar_sipm_completo():
     """Devuelve dict {'IPIM': df, 'IPIB': df, 'IPP': df} desde series_sipm_dic2015.xls del INDEC."""
     out = {}
@@ -733,14 +751,14 @@ def cargar_sipm_completo():
         pass
     return out
 
-@st.cache_data(ttl=3600)
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
 def cargar_ipim_mayorista():
     return cargar_sipm_completo().get("IPIM", pd.DataFrame())
 
 # ------------------------------------------------------------------
 # 4. EMAE OFICIAL DIRECTO DEL INDEC
 # ------------------------------------------------------------------
-@st.cache_data(ttl=3600)
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
 def cargar_emae_oficial():
     candidatos = []
     try:
@@ -790,7 +808,7 @@ def cargar_emae_oficial():
     mejor["var_ia"] = mejor["original"].pct_change(12, fill_method=None) * 100.0
     return mejor
 
-@st.cache_data(ttl=3600)
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
 def cargar_emae_sectores_oficial():
     candidatos = []
     try:
@@ -831,13 +849,13 @@ def cargar_emae_sectores_oficial():
     return max(candidatos, key=lambda d: d["fecha"].max()) if candidatos else pd.DataFrame()
 
 # ------------------------------------------------------------------
-# 5. BCRA (CATÁLOGO, SERIES, TC, BALANCE) Y DEUDA MECON
+# 5. BCRA (SERIES DIRECTAS, PARALELO, TC, ITCRM Y BALANCE)
 # ------------------------------------------------------------------
-@st.cache_data(ttl=7200)
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
 def cargar_catalogo_bcra():
     catalogo, offset, limit = [], 0, 1000
     while True:
-        r = requests.get(f"{BASE_BCRA}?limit={limit}&offset={offset}", headers=HEADERS, verify=False, timeout=25)
+        r = SESSION.get(f"{BASE_BCRA}?limit={limit}&offset={offset}", verify=False, timeout=20)
         r.raise_for_status()
         js = r.json()
         bloque = js.get("results", [])
@@ -875,10 +893,10 @@ def buscar_id_bcra(cat, incluir, excluir=None, moneda=None, categoria=None, solo
     row = cand.iloc[0]
     return int(row["idVariable"]), row.to_dict()
 
-@st.cache_data(ttl=3600)
-def cargar_bcra_serie(id_var, desde="2020-01-01", hasta=HOY_STR):
-    url = f"{BASE_BCRA}/{id_var}?desde={desde}&hasta={hasta}&limit=3000"
-    r = requests.get(url, headers=HEADERS, verify=False, timeout=25)
+def _fetch_bcra_raw(id_var, desde="2020-01-01", hasta=None):
+    hasta_use = hasta or datetime.date.today().strftime("%Y-%m-%d")
+    url = f"{BASE_BCRA}/{id_var}?desde={desde}&hasta={hasta_use}&limit=3000"
+    r = SESSION.get(url, verify=False, timeout=20)
     r.raise_for_status()
     res = r.json().get("results", [])
     if not res:
@@ -890,32 +908,50 @@ def cargar_bcra_serie(id_var, desde="2020-01-01", hasta=HOY_STR):
     df["valor"] = pd.to_numeric(df["valor"], errors="coerce")
     return df.dropna(subset=["fecha", "valor"]).sort_values("fecha").reset_index(drop=True)
 
-@st.cache_data(ttl=3600)
+@st.cache_data(ttl=TTL_DIARIO, show_spinner=False)
+def cargar_bcra_serie(id_var, desde="2020-01-01", hasta=HOY_STR):
+    return _fetch_bcra_raw(id_var, desde=desde, hasta=hasta)
+
+@st.cache_data(ttl=TTL_DIARIO, show_spinner=False)
+def cargar_bcra_multi(ids_tuple, desde="2020-01-01"):
+    """Descarga múltiples series de la API v4.0 del BCRA en paralelo para acelerar la carga."""
+    hasta_use = datetime.date.today().strftime("%Y-%m-%d")
+    out = {}
+
+    def _job(iv):
+        try:
+            return iv, _fetch_bcra_raw(iv, desde=desde, hasta=hasta_use)
+        except Exception:
+            return iv, pd.DataFrame(columns=["fecha", "valor"])
+
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(ids_tuple)))) as ex:
+        for iv, df in ex.map(_job, ids_tuple):
+            out[iv] = df
+    return out
+
+@st.cache_data(ttl=TTL_DIARIO, show_spinner=False)
 def cargar_tc_mayorista():
+    """Tipo de Cambio Mayorista de Referencia Com. A 3500 (BCRA ID 5)."""
     try:
-        cat = cargar_catalogo_bcra()
-        id_tc, _ = buscar_id_bcra(cat, ["3500|mayorista"], solo_diaria=True)
-        df_tc = cargar_bcra_serie(id_tc or 5, desde="2020-01-01")
-        ult_tc = float(df_tc.iloc[-1]["valor"]) if not df_tc.empty else 1100.0
+        df_tc = cargar_bcra_serie(5, desde="2020-01-01")
+        ult_tc = float(df_tc.iloc[-1]["valor"]) if not df_tc.empty else None
         return df_tc, ult_tc
     except Exception:
-        return pd.DataFrame(columns=["fecha", "valor"]), 1100.0
+        return pd.DataFrame(columns=["fecha", "valor"]), None
 
-@st.cache_data(ttl=3600)
-def cargar_tasa_referencia_ult():
+@st.cache_data(ttl=TTL_DIARIO, show_spinner=False)
+def cargar_tc_minorista():
+    """Tipo de Cambio Minorista promedio vendedor (BCRA ID 4)."""
     try:
-        cat = cargar_catalogo_bcra()
-        for nom, inc, exc in [
-            ("TAMAR Bancos Privados", ["tamar", "privados"], ["tea", "dolares", "me"]),
-            ("BADLAR Bancos Privados", ["badlar", "privados"], ["tea", "dolares", "me"]),
-        ]:
-            iv, _ = buscar_id_bcra(cat, inc, excluir=exc, solo_diaria=True)
-            if iv:
-                s = cargar_bcra_serie(iv, desde="2024-01-01")
-                if not s.empty:
-                    return nom, float(s.iloc[-1]["valor"]), s.iloc[-1]["fecha"].strftime("%d/%m/%Y")
+        df_tc = cargar_bcra_serie(4, desde="2020-01-01")
+        ult_tc = float(df_tc.iloc[-1]["valor"]) if not df_tc.empty else None
+        return df_tc, ult_tc
     except Exception:
-        pass
+        return pd.DataFrame(columns=["fecha", "valor"]), None
+
+@st.cache_data(ttl=TTL_DIARIO, show_spinner=False)
+def cargar_tasa_referencia_ult():
+    """Tasa de referencia en TNA (evita confusión con TEA): TAMAR Privados (ID 44) o BADLAR Privados (ID 7)."""
     for nom, iv in [("TAMAR Bancos Privados", 44), ("BADLAR Bancos Privados", 7)]:
         try:
             s = cargar_bcra_serie(iv, desde="2024-01-01")
@@ -925,39 +961,347 @@ def cargar_tasa_referencia_ult():
             continue
     return "Tasa de Referencia", None, "—"
 
-@st.cache_data(ttl=7200)
-def cargar_balance_bcra_oficial():
-    return obtener_csv_ckan_inteligente(
-        ["sspm-activos-pasivos-banco-central-republica-argentina"],
-        "activos pasivos banco central republica argentina",
-        palabras_recurso=["mensual", "activos"],
-        min_cols=4
-    )
-
-@st.cache_data(ttl=7200)
-def cargar_deuda_mecon_oficial():
-    resultado = {"vencimientos": pd.DataFrame(), "stock_moneda": pd.DataFrame(), "url_fuente": None}
+@st.cache_data(ttl=TTL_DIARIO, show_spinner=False)
+def cargar_itcrm_oficial():
+    """Índice de Tipo de Cambio Real Multilateral y bilaterales clave (datos.gob.ar 116.4, promedio mensual)."""
+    series_map = {
+        "ITCRM": "116.4_TCRZE_2015_D_36_4",
+        "EE.UU.": "116.4_TCRZE_2015_D_31_73",
+        "Brasil": "116.4_TCRZE_2015_D_23_88",
+        "China": "116.4_TCRZE_2015_D_22_16",
+        "Zona Euro": "116.4_TCRZE_2015_D_26_49",
+    }
     try:
-        df_d = obtener_csv_ckan_inteligente(
-            [
-                "sspm-deuda-publica",
-                "sspm-deuda-bruta-administracion-central",
-                "finanzas-deuda-publica-bruta-administracion-central",
-            ],
-            "deuda publica bruta administracion central moneda pesos dolares",
-            palabras_recurso=["moneda", "deuda", "bruta"],
-            excluir_recurso=["pbi", "porcentaje"],
-            min_cols=3
+        df = cargar_datos_gob(",".join(series_map.values()), start_date="2017-01-01", collapse="month", limit=1000)
+        df.columns = ["fecha"] + list(series_map.keys())
+        return df.dropna(subset=["ITCRM"]).sort_values("fecha").reset_index(drop=True)
+    except Exception:
+        return pd.DataFrame()
+
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_balance_bcra_oficial():
+    """Activos y Pasivos mensuales del BCRA desde apis.datos.gob.ar (dataset 300.1, convertido a Billones de $)."""
+    series_map = {
+        "Reservas Internacionales": "300.1_AP_ACT_RESTER_0_M_21",
+        "Títulos Públicos": "300.1_AP_ACT_TITPUB_0_M_14",
+        "Otros Activos": "300.1_AP_ACT_OTRCTS_0_M_17",
+        "Base Monetaria": "300.1_AP_PAS_BASRIA_0_M_21",
+        "Depósitos del Gobierno": "300.1_AP_PAS_DEPROS_0_M_30",
+        "Obligaciones Org. Internac.": "300.1_AP_PAS_OBLTER_0_M_36",
+        "Títulos Emitidos por BCRA": "300.1_AP_PAS_TITCRA_0_M_28",
+        "Operaciones de Pase": "300.1_AP_PAS_OBLASE_0_M_36",
+    }
+    try:
+        df = cargar_datos_gob(",".join(series_map.values()), start_date="2020-01-01", limit=1000)
+        df.columns = ["fecha"] + list(series_map.keys())
+        # Dataset 300.1 está expresado en miles de pesos -> dividir por 1e9 para Billones de $
+        for c in series_map.keys():
+            df[c] = df[c] / 1e9
+        return df.dropna(subset=["Reservas Internacionales", "Base Monetaria"], how="all").sort_values("fecha").reset_index(drop=True)
+    except Exception:
+        return pd.DataFrame()
+
+# ------------------------------------------------------------------
+# 6. COMERCIO EXTERIOR (ICA, RUBROS, USOS, PAÍSES, VOLÚMENES Y BALANZA DE PAGOS)
+# ------------------------------------------------------------------
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_ica_mensual():
+    """ICA mensual completo en una sola consulta: Totales, 4 Rubros de Exportación y 6 Usos de Importación (Mill. USD)."""
+    series_map = {
+        "expo": "74.3_IET_0_M_16",
+        "impo": "74.3_IIT_0_M_25",
+        "saldo": "74.3_ISC_0_M_19",
+        "pp": "74.3_IEPP_0_M_35",
+        "moa": "74.3_IEMOA_0_M_48",
+        "moi": "74.3_IEMOI_0_M_46",
+        "cye": "74.3_IECE_0_M_35",
+        "imp_bk": "76.3_IBCA_0_M_18",
+        "imp_bi": "76.3_IBI_0_M_22",
+        "imp_comb": "76.3_IC_0_M_15",
+        "imp_piezas": "76.3_IPABC_0_M_36",
+        "imp_cons": "76.3_IBC_0_M_18",
+        "imp_vehic": "76.3_IVAP_0_M_35",
+    }
+    try:
+        df = cargar_datos_gob(",".join(series_map.values()), start_date="2018-01-01", limit=1000)
+        df.columns = ["fecha"] + list(series_map.keys())
+        df = df.dropna(subset=["expo", "impo"]).sort_values("fecha").reset_index(drop=True)
+        df["saldo"] = df["expo"] - df["impo"]
+        df["saldo_12m"] = df["saldo"].rolling(12).sum()
+        df["expo_12m"] = df["expo"].rolling(12).sum()
+        df["impo_12m"] = df["impo"].rolling(12).sum()
+        return df
+    except Exception:
+        return pd.DataFrame()
+
+@st.cache_data(ttl=TTL_TRIMESTRAL, show_spinner=False)
+def cargar_ica_paises():
+    """Exportaciones e Importaciones trimestrales por principales socios comerciales (Mill. USD, datasets 77.2 y 78.2)."""
+    socios = [
+        ("Brasil", "77.2_IEB_0_A_24", "78.2_IIB_0_A_24"),
+        ("China", "77.2_IEC_0_A_23", "78.2_IIC_0_A_23"),
+        ("Estados Unidos", "77.2_IEEU_0_A_32", "78.2_IIEU_0_A_32"),
+        ("Chile", "77.2_IECH_0_A_23", "78.2_IICH_0_A_23"),
+        ("India", "77.2_IEI_0_A_23", "78.2_III_0_A_23"),
+        ("Vietnam", "77.2_IEJ_0_A_25_19", "78.2_IIJ_0_A_25_1"),
+        ("Paraguay", "77.2_IEP_0_A_26", "78.2_IIP_0_A_26"),
+        ("Uruguay", "77.2_IEU_0_A_25", "78.2_IIU_0_A_25"),
+        ("Alemania", "77.2_IEA_0_A_26", "78.2_IIA_0_A_26"),
+        ("Países Bajos", "77.2_IEPB_0_A_30", "78.2_IIPB_0_A_30"),
+        ("España", "77.2_IEE_0_A_24", "78.2_IIE_0_A_24"),
+        ("México", "77.2_IEM_0_A_24", "78.2_IIM_0_A_24"),
+    ]
+    ids = []
+    cols = []
+    for nom, id_e, id_i in socios:
+        ids.extend([id_e, id_i])
+        cols.extend([f"expo_{nom}", f"impo_{nom}"])
+    try:
+        df = cargar_datos_gob(",".join(ids), start_date="2019-01-01", limit=1000)
+        df.columns = ["fecha"] + cols
+        return df.dropna(how="all", subset=cols).sort_values("fecha").reset_index(drop=True), [s[0] for s in socios]
+    except Exception:
+        return pd.DataFrame(), []
+
+@st.cache_data(ttl=TTL_TRIMESTRAL, show_spinner=False)
+def cargar_ica_volumenes_precios():
+    """Índices trimestrales de Valor, Precio y Cantidad (Volumen) de Exportaciones e Importaciones + Términos del Intercambio (Base 2004=100)."""
+    series_map = {
+        "expo_valor": "80.2_IIVENG_0_T_44",
+        "expo_precio": "80.2_IIPENG_0_T_45",
+        "expo_cantidad": "80.2_IICENG_0_T_47",
+        "impo_valor": "81.2_IIVNIG_0_T_44",
+        "impo_precio": "81.2_IIPING_0_T_45",
+        "impo_cantidad": "81.2_IICING_0_T_47",
+        "tdi": "82.2_ITI_2004_T_27",
+    }
+    try:
+        df = cargar_datos_gob(",".join(series_map.values()), start_date="2018-01-01", limit=1000)
+        df.columns = ["fecha"] + list(series_map.keys())
+        df = df.dropna(subset=["expo_cantidad", "impo_cantidad"]).sort_values("fecha").reset_index(drop=True)
+        for c in ["expo_cantidad", "expo_precio", "impo_cantidad", "impo_precio", "tdi"]:
+            df[f"{c}_ia"] = df[c].pct_change(4, fill_method=None) * 100.0
+        return df
+    except Exception:
+        return pd.DataFrame()
+
+@st.cache_data(ttl=TTL_TRIMESTRAL, show_spinner=False)
+def cargar_balanza_pagos():
+    """Balanza de Pagos trimestral del INDEC (Millones de USD, dataset 160.2)."""
+    series_map = {
+        "cuenta_corriente": "160.2_TL_CUENNTE_0_T_22",
+        "bienes": "160.2_CTA_CORNES_0_T_46",
+        "servicios": "160.2_CTA_CORIOS_0_T_49",
+        "ingreso_primario": "160.2_CTA_CORIOS_0_T_41",
+        "ingreso_secundario": "160.2_CTA_CORIOS_0_T_37",
+        "cuenta_capital": "160.2_TL_CUENTAL_0_T_20",
+        "cuenta_financiera": "160.2_TL_CUENERA_0_T_23",
+        "var_reservas": "160.2_AVOS_RERVA_0_T_15",
+    }
+    try:
+        df = cargar_datos_gob(",".join(series_map.values()), start_date="2018-01-01", limit=1000)
+        df.columns = ["fecha"] + list(series_map.keys())
+        df = df.dropna(subset=["cuenta_corriente"]).sort_values("fecha").reset_index(drop=True)
+        df["cc_4t"] = df["cuenta_corriente"].rolling(4).sum()
+        return df
+    except Exception:
+        return pd.DataFrame()
+
+# ------------------------------------------------------------------
+# 7. FISCAL MENSUAL (IMIG) Y DEUDA PÚBLICA DEL TESORO (SEC. FINANZAS)
+# ------------------------------------------------------------------
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_fiscal_imig_mensual():
+    """Resultado fiscal mensual Base Caja del SPNF (IMIG 452.3 — Ministerio de Economía, Millones de $)."""
+    try:
+        r = SESSION.get(URL_IMIG_MENSUAL, timeout=25)
+        r.raise_for_status()
+        df = pd.read_csv(io.StringIO(r.text))
+        col_f = df.columns[0]
+        df["fecha"] = pd.to_datetime(df[col_f], errors="coerce")
+        for c in df.columns[1:]:
+            if c != "fecha":
+                df[c] = pd.to_numeric(df[c], errors="coerce")
+        df = df.dropna(subset=["fecha"]).sort_values("fecha").reset_index(drop=True)
+
+        # Agrupar ingresos y gastos primarios oficiales del IMIG
+        cols_trib = [c for c in [
+            "iva_neto_reintegros", "ganancias", "aportes_contribuciones_seguridad_social",
+            "debitos_creditos", "bienes_personales", "impuestos_internos", "combustibles",
+            "derechos_exportacion", "derechos_importacion", "resto_tributarios"
+        ] if c in df.columns]
+        cols_otros_ing = [c for c in [
+            "fgs_cobradas_sector_privado_sector_publico_financiero", "resto_rentas_propiedad",
+            "ingresos_no_tributarios", "transferencias_corrientes", "resto_ingresos_corrientes",
+            "ingresos_capital"
+        ] if c in df.columns]
+        df["ingresos_tributarios"] = df[cols_trib].sum(axis=1, min_count=1)
+        df["ingresos_totales"] = df[cols_trib + cols_otros_ing].sum(axis=1, min_count=1)
+
+        cols_jub = [c for c in [
+            "jubilaciones_pensiones_contributivas", "asignacion_familiares_hijo",
+            "pensiones_no_contributivas", "prestaciones_inssjp", "otros_programas"
+        ] if c in df.columns]
+        cols_sub = [c for c in ["energia", "transporte", "otras_funciones"] if c in df.columns]
+        cols_func = [c for c in ["salarios", "otros_gastos_funcionamiento"] if c in df.columns]
+        cols_prov = [c for c in df.columns if c.startswith("transferencias_corrientes_provincias_")]
+        cols_otros_corr = [c for c in df.columns if c.startswith("otros_corrientes_")]
+        cols_cap = [c for c in df.columns if c.startswith("capital_") or c == "fondo_federal_solidario"]
+
+        df["gasto_prestaciones"] = df[cols_jub].sum(axis=1, min_count=1)
+        df["gasto_subsidios"] = df[cols_sub].sum(axis=1, min_count=1)
+        df["gasto_funcionamiento"] = df[cols_func].sum(axis=1, min_count=1)
+        df["gasto_transf_prov"] = df[cols_prov].sum(axis=1, min_count=1)
+        df["gasto_otros_corr"] = df[cols_otros_corr].sum(axis=1, min_count=1)
+        df["gasto_capital"] = df[cols_cap].sum(axis=1, min_count=1)
+        df["gastos_primarios"] = (
+            df["gasto_prestaciones"].fillna(0) + df["gasto_subsidios"].fillna(0) +
+            df["gasto_funcionamiento"].fillna(0) + df["gasto_transf_prov"].fillna(0) +
+            df["gasto_otros_corr"].fillna(0) + df["gasto_capital"].fillna(0)
         )
-        if not df_d.empty:
-            col_f = df_d.columns[0]
-            c_pesos = buscar_columna(df_d, ["pesos|moneda_nacional|moneda_local"], excluir=["total", "porc", "pct"])
-            c_usd = buscar_columna(df_d, ["dolar|moneda_extranjera|usd"], excluir=["total", "porc", "pct"])
-            if c_pesos and c_usd:
-                df_st = df_d[[col_f, c_pesos, c_usd]].dropna().copy()
-                df_st.columns = ["fecha", "Pesos_USD_M", "Dolares_USD_M"]
-                resultado["stock_moneda"] = df_st.sort_values("fecha").reset_index(drop=True)
-                resultado["url_fuente"] = "Secretaría de Finanzas / datos.gob.ar"
+        return df.dropna(subset=["resultado_primario", "resultado_financiero"]).reset_index(drop=True)
+    except Exception:
+        return pd.DataFrame()
+
+def _extraer_serie_hoja_deuda(raw, filas_target):
+    """Extrae series mensuales horizontales de las hojas A.1/A.2/A.3/A.5 del Boletín Mensual de Deuda."""
+    r_hdr, col_a_dt = None, {}
+    for i in range(min(18, len(raw))):
+        tf = {}
+        for j in range(1, raw.shape[1]):
+            v = raw.iloc[i, j]
+            if isinstance(v, (datetime.datetime, pd.Timestamp)) and 2015 <= v.year <= 2035:
+                tf[j] = pd.Timestamp(v.year, v.month, 1)
+            else:
+                dt_p = _parsear_celda_fecha_excel(v)
+                if dt_p is not None and 2015 <= dt_p.year <= 2035:
+                    tf[j] = dt_p
+        if len(tf) >= 12:
+            r_hdr, col_a_dt = i, tf
+            break
+    if r_hdr is None or not col_a_dt:
+        return pd.DataFrame()
+
+    cols_ord = sorted(col_a_dt.keys(), key=lambda j: col_a_dt[j])
+    data = {"fecha": [col_a_dt[j] for j in cols_ord]}
+    encontrados = {}
+    for i in range(r_hdr + 1, len(raw)):
+        lbls = [norm(raw.iloc[i, k]) for k in range(min(3, raw.shape[1])) if pd.notna(raw.iloc[i, k])]
+        lbl = " ".join(lbls)
+        if not lbl:
+            continue
+        for key, fn_match in filas_target.items():
+            if key not in encontrados and fn_match(lbl, i):
+                vals = pd.to_numeric(pd.Series([raw.iloc[i, j] for j in cols_ord]), errors="coerce")
+                if vals.notna().sum() >= 12:
+                    encontrados[key] = vals.tolist()
+    if not encontrados:
+        return pd.DataFrame()
+    for k, v in encontrados.items():
+        data[k] = v
+    return pd.DataFrame(data).dropna(subset=["fecha"]).sort_values("fecha").reset_index(drop=True)
+
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_deuda_tesoro_mecon():
+    """Descarga y parsea el Boletín Mensual de Deuda de la Secretaría de Finanzas (MECON) en Millones de USD."""
+    resultado = {
+        "moneda": pd.DataFrame(),
+        "legislacion": pd.DataFrame(),
+        "instrumentos": pd.DataFrame(),
+        "pagos": pd.DataFrame(),
+        "url_fuente": None,
+    }
+    urls_xls = []
+    try:
+        r_pg = SESSION.get(URL_FINANZAS_MENSUAL, verify=False, timeout=18)
+        if r_pg.status_code == 200:
+            soup = BeautifulSoup(r_pg.text, "html.parser")
+            for a in soup.find_all("a", href=True):
+                h = a["href"].strip()
+                if ".xlsx" in h.lower() and "boletin_mensual" in h.lower():
+                    urls_xls.append(urljoin(URL_FINANZAS_MENSUAL, h))
     except Exception:
         pass
+    # Respaldo directo si cambia el HTML de la página
+    urls_xls.append("https://www.argentina.gob.ar/sites/default/files/boletin_mensual_30_11_2026.xlsx")
+
+    for u in list(dict.fromkeys(urls_xls)):
+        try:
+            rx = SESSION.get(u, verify=False, timeout=30)
+            if rx.status_code != 200 or len(rx.content) < 50000:
+                continue
+            xls = pd.ExcelFile(io.BytesIO(rx.content))
+            resultado["url_fuente"] = u
+
+            # Hoja A.3: Por Moneda y Tasa (Pesos CER / No CER vs Moneda Extranjera USD / EUR / DEG)
+            if "A.3" in xls.sheet_names:
+                raw3 = pd.read_excel(xls, sheet_name="A.3", header=None)
+                df_m = _extraer_serie_hoja_deuda(raw3, {
+                    "total_normal": lambda l, _: "deuda bruta en situacion de pago normal" in l,
+                    "pesos_total": lambda l, _: "moneda local" in l,
+                    "pesos_no_cer": lambda l, _: "deuda no ajustable por cer" in l,
+                    "pesos_cer": lambda l, _: "deuda ajustable por cer" in l,
+                    "me_total": lambda l, _: "moneda extranjera" in l,
+                    "me_usd": lambda l, _: "dolares estadounidenses" in l,
+                    "me_eur": lambda l, _: "deuda en euros" in l,
+                    "me_deg": lambda l, _: "derechos especiales de giro" in l,
+                    "me_yen": lambda l, _: "deuda en yenes" in l,
+                })
+                if not df_m.empty and {"pesos_total", "me_total"}.issubset(df_m.columns):
+                    resultado["moneda"] = df_m.dropna(subset=["pesos_total", "me_total"]).reset_index(drop=True)
+
+            # Hoja A.2: Por Legislación (Argentina vs Extranjera)
+            if "A.2" in xls.sheet_names:
+                raw2 = pd.read_excel(xls, sheet_name="A.2", header=None)
+                df_leg = _extraer_serie_hoja_deuda(raw2, {
+                    "deuda_bruta": lambda l, _: l == "deuda bruta" or l.startswith("deuda bruta "),
+                    "leg_argentina": lambda l, _: "i- legislacion argentina" in l or "legislacion argentina" in l,
+                    "leg_extranjera": lambda l, _: "ii- legislacion extranjera" in l or "legislacion extranjera" in l,
+                })
+                if not df_leg.empty and {"leg_argentina", "leg_extranjera"}.issubset(df_leg.columns):
+                    resultado["legislacion"] = df_leg.dropna(subset=["leg_argentina", "leg_extranjera"]).reset_index(drop=True)
+
+            # Hoja A.1: Por Instrumento y Plazo
+            if "A.1" in xls.sheet_names:
+                raw1 = pd.read_excel(xls, sheet_name="A.1", header=None)
+                df_ins = _extraer_serie_hoja_deuda(raw1, {
+                    "deuda_bruta": lambda l, _: "a- deuda bruta" in l,
+                    "mediano_largo": lambda l, _: l == "mediano y largo plazo",
+                    "titulos_mlp": lambda l, i: l == "titulos publicos" and i < 60,
+                    "letras_mlp": lambda l, i: l == "letras del tesoro" and 60 <= i < 110,
+                    "org_internac": lambda l, _: l == "organismos internacionales",
+                    "corto_plazo": lambda l, _: "corto plazo" in l,
+                    "adelantos_bcra": lambda l, _: "adelantos transitorios bcra - ordinarios" in l,
+                    "letras_cp": lambda l, i: l == "letras del tesoro" and i >= 115,
+                })
+                if not df_ins.empty:
+                    resultado["instrumentos"] = df_ins.dropna(subset=["deuda_bruta"]).reset_index(drop=True)
+
+            # Hoja A.5: Pagos mensuales de Deuda (Capital e Interés por moneda)
+            if "A.5" in xls.sheet_names:
+                raw5 = pd.read_excel(xls, sheet_name="A.5", header=None)
+                df_pag = _extraer_serie_hoja_deuda(raw5, {
+                    "total_pagado": lambda l, _: "total pagado por moneda" in l,
+                    "pagos_ars": lambda l, _: "- moneda nacional" in l or l == "moneda nacional",
+                    "pagos_me": lambda l, _: "- moneda extranjera" in l or l == "moneda extranjera",
+                })
+                if not df_pag.empty and {"pagos_ars", "pagos_me"}.issubset(df_pag.columns):
+                    resultado["pagos"] = df_pag.dropna(subset=["pagos_ars", "pagos_me"]).reset_index(drop=True)
+
+            if not resultado["moneda"].empty:
+                break
+        except Exception:
+            continue
     return resultado
+
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_deuda_mecon_oficial():
+    """Wrapper de compatibilidad con la nueva fuente oficial del Boletín Mensual de Deuda."""
+    d = cargar_deuda_tesoro_mecon()
+    stock = pd.DataFrame()
+    if not d["moneda"].empty:
+        stock = d["moneda"][["fecha", "pesos_total", "me_total"]].rename(
+            columns={"pesos_total": "Pesos_USD_M", "me_total": "Dolares_USD_M"}
+        )
+    return {"vencimientos": pd.DataFrame(), "stock_moneda": stock, "url_fuente": d["url_fuente"]}
+

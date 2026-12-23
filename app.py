@@ -51,7 +51,7 @@ paginas = [
     st.Page("views/inflacion.py", title="Inflación"),
     st.Page("views/actividad.py", title="Actividad y Empleo"),
     st.Page("views/monetario.py", title="Monetario y BCRA"),
-    st.Page("views/externo.py", title="Sector Externo"),
+    st.Page("views/externo.py", title="Comercio Exterior"),
     st.Page("views/fiscal.py", title="Fiscal y Deuda"),
     st.Page("views/rem.py", title="Expectativas REM"),
 ]

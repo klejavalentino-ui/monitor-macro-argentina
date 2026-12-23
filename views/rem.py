@@ -9,7 +9,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 
 from utils import (
-    HEADERS, URL_SEARCH_DG, AZUL, MARINO, TERRACOTA, OCRE, VERDE, GRIS,
+    HEADERS, URL_SEARCH_DG, TTL_MENSUAL, AZUL, MARINO, TERRACOTA, OCRE, VERDE, GRIS,
     norm, fmt_ar, fmt_mes_es, a_num_smart, estilizar_fig,
     cargar_datos_gob, _scrapear_links_excel
 )
@@ -20,7 +20,7 @@ st.caption("Fuente oficial: Banco Central de la República Argentina — Relevam
 URL_REM_HIST = "https://www.bcra.gob.ar/archivos/Pdfs/PublicacionesEstadisticas/informes/relevamiento-expectativas-mercado-historico.xlsx"
 URL_REM_WEB = "https://www.bcra.gob.ar/relevamiento-expectativas-mercado-rem/"
 
-@st.cache_data(ttl=7200)
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
 def cargar_rem_bcra():
     """Descarga la base oficial de resultados del REM del BCRA (Excel histórico o último mensual)."""
     urls = [URL_REM_HIST]

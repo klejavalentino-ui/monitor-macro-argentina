@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 
 from utils import (
     HEADERS, HOY, AZUL, MARINO, TERRACOTA, OCRE, VERDE, GRIS, CELESTE,
+    TTL_MENSUAL, TTL_TRIMESTRAL,
     norm, fmt_ar, fmt_mes_es, fmt_trim_es, a_num_smart, obtener_rango_fechas,
     estilizar_fig, _parsear_fecha_fila_indec, buscar_id_dg_vigente,
     cargar_emae_oficial, cargar_emae_sectores_oficial, cargar_ipc_general, cargar_datos_gob
@@ -162,7 +163,7 @@ def _leer_og_excel(url):
     except Exception:
         return pd.DataFrame(), pd.DataFrame()
 
-@st.cache_data(ttl=3600)
+@st.cache_data(ttl=TTL_TRIMESTRAL, show_spinner=False)
 def cargar_pbi_completo():
     sufijos = ["12_26", "09_26", "06_26", "03_27"]
     df_orig, df_des, df_tend = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
@@ -218,7 +219,7 @@ def cargar_wb_indicador(codigo_ind):
     except Exception:
         return pd.DataFrame()
 
-@st.cache_data(ttl=3600)
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
 def cargar_indice_mensual_indec(nombre_tipo):
     if nombre_tipo == "IPI":
         urls = [
@@ -302,7 +303,7 @@ def cargar_indice_mensual_indec(nombre_tipo):
         pass
     return pd.DataFrame()
 
-@st.cache_data(ttl=3600)
+@st.cache_data(ttl=TTL_TRIMESTRAL, show_spinner=False)
 def cargar_eph_oficial():
     urls_eph = [
         "https://www.indec.gob.ar/ftp/cuadros/sociedad/cuadros_eph_informe_12_26.xls",

@@ -1,241 +1,419 @@
+from concurrent.futures import ThreadPoolExecutor
+
 import streamlit as st
 import pandas as pd
 import numpy as np
-import plotly.express as px
 import plotly.graph_objects as go
 
 from utils import (
-    AZUL, MARINO, TERRACOTA, OCRE, VERDE, GRIS, BORDO, HOY_STR,
-    fmt_ar, fmt_mes_es, obtener_rango_fechas, buscar_columna,
-    cargar_catalogo_bcra, buscar_id_bcra, cargar_bcra_serie,
-    cargar_tc_mayorista, cargar_ipc_general, obtener_csv_ckan_inteligente
+    AZUL, MARINO, TERRACOTA, OCRE, VERDE, GRIS, BORDO, CELESTE, TEAL_OSCURO,
+    fmt_ar, fmt_mes_es, fmt_trim_es, obtener_rango_fechas, estilizar_fig,
+    cargar_ica_mensual, cargar_ica_paises, cargar_ica_volumenes_precios, cargar_balanza_pagos
 )
 
-st.header("Sector Externo y Tipo de Cambio")
-st.caption("Fuentes oficiales: Banco Central (BCRA) e INDEC (Intercambio Comercial Argentino)")
+st.header("Comercio Exterior y Balanza de Pagos")
+st.caption("Elaboración: Valentino Kleja  ·  Fuentes oficiales: INDEC (ICA, Índices de Precios y Cantidades, Balanza de Pagos) vía datos.gob.ar")
 
 f_ini, f_fin_limite = obtener_rango_fechas()
 
-tab_tc, tab_ica = st.tabs([
-    "Tipo de Cambio y Bandas",
-    "Comercio Exterior (ICA)"
+# Descarga concurrente de los 4 bloques oficiales (cacheados 12–24h tras la primera consulta)
+def _safe(fn, default):
+    try:
+        return fn()
+    except Exception:
+        return default
+
+with ThreadPoolExecutor(max_workers=4) as ex:
+    fut_ica = ex.submit(_safe, cargar_ica_mensual, pd.DataFrame())
+    fut_paises = ex.submit(_safe, cargar_ica_paises, (pd.DataFrame(), []))
+    fut_vol = ex.submit(_safe, cargar_ica_volumenes_precios, pd.DataFrame())
+    fut_bp = ex.submit(_safe, cargar_balanza_pagos, pd.DataFrame())
+
+    df_ica = fut_ica.result()
+    df_paises, lista_paises = fut_paises.result()
+    df_vol = fut_vol.result()
+    df_bp = fut_bp.result()
+
+tab_bal, tab_sec, tab_paises, tab_vol, tab_bp = st.tabs([
+    "Balanza Comercial (ICA)",
+    "Sectores (Rubros y Usos)",
+    "Socios Comerciales (Países)",
+    "Volúmenes y Precios",
+    "Balanza de Pagos y Cuenta Corriente"
 ])
 
-# ==================== SUBSECCIÓN 1: TIPO DE CAMBIO Y BANDAS ====================
-with tab_tc:
-    try:
-        st.subheader("1. Tipo de Cambio Mayorista y Bandas de Flotación")
-        cat_bcra = cargar_catalogo_bcra()
-        df_tc_global, ult_tc_global = cargar_tc_mayorista()
-        df_ipc_ng, _ = cargar_ipc_general()
+# ==================== TAB 1: BALANZA COMERCIAL (ICA) ====================
+with tab_bal:
+    if df_ica.empty:
+        st.info("Los datos mensuales de Comercio Exterior (ICA) no respondieron en esta consulta.")
+    else:
+        bal_f = df_ica[(df_ica["fecha"] >= f_ini) & (df_ica["fecha"] <= f_fin_limite)].copy()
+        if bal_f.empty:
+            bal_f = df_ica.tail(24).copy()
 
-        df_tc = df_tc_global[(df_tc_global["fecha"] >= f_ini) & (df_tc_global["fecha"] <= f_fin_limite)]
+        ult = bal_f.iloc[-1]
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Último mes oficial", fmt_mes_es(ult["fecha"]))
+        k2.metric(
+            "Exportaciones (FOB)",
+            f"USD {fmt_ar(ult['expo'], 0)} M",
+            delta=f"Acum. 12M: USD {fmt_ar(ult['expo_12m'], 0)} M" if pd.notna(ult.get("expo_12m")) else None,
+            delta_color="off"
+        )
+        k3.metric(
+            "Importaciones (CIF)",
+            f"USD {fmt_ar(ult['impo'], 0)} M",
+            delta=f"Acum. 12M: USD {fmt_ar(ult['impo_12m'], 0)} M" if pd.notna(ult.get("impo_12m")) else None,
+            delta_color="off"
+        )
+        k4.metric(
+            "Saldo Comercial del Mes",
+            f"USD {fmt_ar(ult['saldo'], 0)} M",
+            delta=f"Acum. 12M: USD {fmt_ar(ult['saldo_12m'], 0)} M" if pd.notna(ult.get("saldo_12m")) else None,
+            delta_color="off"
+        )
 
-        id_techo, _ = buscar_id_bcra(cat_bcra, ["banda|limite", "superior|techo"], solo_diaria=True)
-        id_piso, _ = buscar_id_bcra(cat_bcra, ["banda|limite", "inferior|piso"], solo_diaria=True)
-
-        fig_tc = go.Figure()
-        fig_tc.add_trace(go.Scatter(
-            x=df_tc["fecha"], y=df_tc["valor"],
-            name="Tipo de Cambio Mayorista", line=dict(color=AZUL, width=2.5)
+        fig_ica = go.Figure()
+        fig_ica.add_trace(go.Bar(
+            x=bal_f["fecha"], y=bal_f["saldo"], name="Saldo Comercial (Mill. USD)",
+            marker_color=[VERDE if v >= 0 else TERRACOTA for v in bal_f["saldo"]], opacity=0.55
         ))
+        fig_ica.add_trace(go.Scatter(x=bal_f["fecha"], y=bal_f["expo"], name="Exportaciones FOB", line=dict(color=AZUL, width=2.5)))
+        fig_ica.add_trace(go.Scatter(x=bal_f["fecha"], y=bal_f["impo"], name="Importaciones CIF", line=dict(color=BORDO, width=2.2, dash="dot")))
+        fig_ica.add_hline(y=0, line_color=GRIS, line_width=1)
+        fig_ica = estilizar_fig(fig_ica, titulo_y="Millones de USD", dec_hover=0, fuente="INDEC (ICA) / datos.gob.ar")
+        fig_ica.update_layout(title="Intercambio Comercial Argentino — Exportaciones, Importaciones y Saldo Mensual (Mill. USD)")
+        st.plotly_chart(fig_ica, use_container_width=True)
 
-        c1, c2, c3 = st.columns(3)
-        tc_cierre = float(df_tc.iloc[-1]["valor"]) if not df_tc.empty else ult_tc_global
-        c1.metric("Tipo de Cambio Mayorista", f"${fmt_ar(tc_cierre, 2)}")
-
-        if id_techo and id_piso:
-            df_techo = cargar_bcra_serie(id_techo, desde="2025-04-01")
-            df_piso = cargar_bcra_serie(id_piso, desde="2025-04-01")
-            df_techo_f = df_techo[(df_techo["fecha"] >= f_ini) & (df_techo["fecha"] <= f_fin_limite)]
-            df_piso_f = df_piso[(df_piso["fecha"] >= f_ini) & (df_piso["fecha"] <= f_fin_limite)]
-        else:
-            f_regimen = pd.Timestamp("2025-04-14")
-            fechas_b = pd.date_range(start=f_regimen, end=pd.Timestamp(HOY_STR), freq="B")
-            meses_t = (fechas_b - f_regimen).days / 30.4375
-            df_techo_f = pd.DataFrame({"fecha": fechas_b, "valor": 1400.0 * (1.01 ** meses_t)})
-            df_piso_f = pd.DataFrame({"fecha": fechas_b, "valor": 1000.0 * (0.99 ** meses_t)})
-            df_techo_f = df_techo_f[(df_techo_f["fecha"] >= f_ini) & (df_techo_f["fecha"] <= f_fin_limite)]
-            df_piso_f = df_piso_f[(df_piso_f["fecha"] >= f_ini) & (df_piso_f["fecha"] <= f_fin_limite)]
-
-        if not df_techo_f.empty and not df_piso_f.empty:
-            fig_tc.add_trace(go.Scatter(x=df_techo_f["fecha"], y=df_techo_f["valor"], name="Techo de Banda", line=dict(color=TERRACOTA, dash="dash", width=2)))
-            fig_tc.add_trace(go.Scatter(
-                x=df_piso_f["fecha"], y=df_piso_f["valor"], name="Piso de Banda",
-                line=dict(color=GRIS, dash="dash", width=2),
-                fill="tonexty", fillcolor="rgba(43,91,108,0.08)"
+        # Saldo acumulado 12 meses
+        bal_12 = bal_f.dropna(subset=["saldo_12m"])
+        if not bal_12.empty:
+            fig_12 = go.Figure(go.Scatter(
+                x=bal_12["fecha"], y=bal_12["saldo_12m"], name="Saldo Acumulado 12M (Mill. USD)",
+                mode="lines", line=dict(color=MARINO, width=2.6),
+                fill="tozeroy", fillcolor="rgba(29,53,87,0.10)"
             ))
-            techo_u = float(df_techo_f.iloc[-1]["valor"])
-            piso_u = float(df_piso_f.iloc[-1]["valor"])
-            c2.metric("Margen hasta el Techo", f"+{fmt_ar((techo_u / tc_cierre - 1) * 100, 1)}%", delta=f"Techo ${fmt_ar(techo_u, 0)}")
-            c3.metric("Distancia sobre el Piso", f"+{fmt_ar((tc_cierre / piso_u - 1) * 100, 1)}%", delta=f"Piso ${fmt_ar(piso_u, 0)}")
+            fig_12.add_hline(y=0, line_color=GRIS, line_width=1)
+            fig_12 = estilizar_fig(fig_12, titulo_y="Millones de USD (12M)", zoom_y=True, dec_hover=0, fuente="INDEC (ICA)")
+            fig_12.update_layout(title="Saldo Comercial Acumulado Móvil de 12 Meses (Millones de USD)")
+            st.plotly_chart(fig_12, use_container_width=True)
 
-        fig_tc.update_layout(
-            title="Tipo de Cambio Mayorista y Bandas de Flotación (Pesos por Dólar)",
-            xaxis_title="Fecha", yaxis_title="Pesos por USD", hovermode="x unified"
-        )
-        st.plotly_chart(fig_tc, use_container_width=True)
+# ==================== TAB 2: SECTORES (RUBROS DE EXPO Y USOS DE IMPO) ====================
+with tab_sec:
+    if df_ica.empty:
+        st.info("No se pudieron cargar los datos sectoriales del ICA.")
+    else:
+        sec_f = df_ica[(df_ica["fecha"] >= f_ini) & (df_ica["fecha"] <= f_fin_limite)].copy()
+        if sec_f.empty:
+            sec_f = df_ica.tail(24).copy()
 
-        # --- Bloque 2: Variación del Tipo de Cambio vs Inflación ---
+        # --- Bloque A: Exportaciones por Grandes Rubros ---
+        st.subheader("1. ¿Qué sectores exportan más? — Grandes Rubros de Exportación (FOB)")
+        rubros_expo = [
+            ("pp", "Productos Primarios (PP)", VERDE),
+            ("moa", "Manuf. Agropecuarias (MOA)", AZUL),
+            ("moi", "Manuf. Industriales (MOI)", MARINO),
+            ("cye", "Combustibles y Energía (CyE)", OCRE),
+        ]
+        rubros_disp = [(c, nom, col) for c, nom, col in rubros_expo if c in sec_f.columns and sec_f[c].notna().any()]
+
+        if rubros_disp:
+            tot_e = {nom: float(sec_f[c].sum()) for c, nom, _ in rubros_disp}
+            sum_e = sum(tot_e.values()) or 1.0
+            k_cols = st.columns(len(rubros_disp))
+            for idx, (c, nom, _) in enumerate(rubros_disp):
+                val_tot = tot_e[nom]
+                k_cols[idx].metric(nom, f"USD {fmt_ar(val_tot, 0)} M", delta=f"{fmt_ar(val_tot / sum_e * 100, 1)}% del período", delta_color="off")
+
+            col_e1, col_e2 = st.columns([1.65, 1.0])
+            with col_e1:
+                fig_re = go.Figure()
+                for c, nom, color in rubros_disp:
+                    fig_re.add_trace(go.Bar(x=sec_f["fecha"], y=sec_f[c], name=nom, marker_color=color))
+                fig_re = estilizar_fig(fig_re, titulo_y="Millones de USD", dec_hover=0, fuente="INDEC (ICA)")
+                fig_re.update_layout(barmode="stack", title="Evolución Mensual de Exportaciones por Gran Rubro (Mill. USD)")
+                st.plotly_chart(fig_re, use_container_width=True)
+
+            with col_e2:
+                fig_pe = go.Figure(go.Pie(
+                    labels=[nom for _, nom, _ in rubros_disp],
+                    values=[tot_e[nom] for _, nom, _ in rubros_disp],
+                    hole=0.52,
+                    marker_colors=[color for _, _, color in rubros_disp]
+                ))
+                fig_pe.update_layout(title="Participación Exportadora en el Período", margin=dict(t=55, b=20, l=10, r=10))
+                st.plotly_chart(fig_pe, use_container_width=True)
+
+        # --- Bloque B: Importaciones por Usos Económicos ---
         st.markdown("---")
-        st.subheader("2. Tipo de Cambio vs. Inflación — ¿Se apreció o se depreció el peso?")
+        st.subheader("2. ¿Qué sectores importan más? — Usos Económicos de Importación (CIF)")
+        usos_impo = [
+            ("imp_bi", "Bienes Intermedios", MARINO),
+            ("imp_bk", "Bienes de Capital", AZUL),
+            ("imp_piezas", "Piezas y Accesorios (BK)", CELESTE),
+            ("imp_cons", "Bienes de Consumo", OCRE),
+            ("imp_comb", "Combustibles y Lubricantes", TERRACOTA),
+            ("imp_vehic", "Vehículos Automotores", VERDE),
+        ]
+        usos_disp = [(c, nom, col) for c, nom, col in usos_impo if c in sec_f.columns and sec_f[c].notna().any()]
 
-        if not df_tc_global.empty and not df_ipc_ng.empty:
-            tc_m = df_tc_global.set_index("fecha")["valor"].resample("MS").mean()
-            df_comp = pd.DataFrame({"tc": tc_m})
-            df_comp["var_tc_m"] = df_comp["tc"].pct_change(fill_method=None) * 100.0
-            df_comp = df_comp.join(df_ipc_ng.set_index("fecha")[["indice", "var_mensual"]], how="inner").dropna()
+        if usos_disp:
+            tot_i = {nom: float(sec_f[c].sum()) for c, nom, _ in usos_disp}
+            sum_i = sum(tot_i.values()) or 1.0
+            df_u_rank = pd.DataFrame({
+                "Uso Económico": list(tot_i.keys()),
+                "Mill_USD": list(tot_i.values()),
+                "Pct": [v / sum_i * 100.0 for v in tot_i.values()],
+            }).sort_values("Mill_USD")
 
-            comp_f = df_comp[(df_comp.index >= f_ini) & (df_comp.index <= f_fin_limite)].copy()
+            col_i1, col_i2 = st.columns([1.65, 1.0])
+            with col_i1:
+                fig_ri = go.Figure()
+                for c, nom, color in usos_disp:
+                    fig_ri.add_trace(go.Bar(x=sec_f["fecha"], y=sec_f[c], name=nom, marker_color=color))
+                fig_ri = estilizar_fig(fig_ri, titulo_y="Millones de USD", dec_hover=0, fuente="INDEC (ICA)")
+                fig_ri.update_layout(barmode="stack", title="Evolución Mensual de Importaciones por Uso Económico (Mill. USD)")
+                st.plotly_chart(fig_ri, use_container_width=True)
 
-            if len(comp_f) >= 2:
-                var_tc_acum = (comp_f["tc"].iloc[-1] / comp_f["tc"].iloc[0] - 1) * 100.0
-                var_ipc_acum = (comp_f["indice"].iloc[-1] / comp_f["indice"].iloc[0] - 1) * 100.0
-                var_tcr_acum = (((1 + var_tc_acum / 100.0) / (1 + var_ipc_acum / 100.0)) - 1) * 100.0
-                estado = "Apreciación real del peso" if var_tcr_acum < 0 else "Depreciación real del peso"
-                comp_f["tcr_base100"] = ((comp_f["tc"] / comp_f["indice"]) / (comp_f["tc"].iloc[0] / comp_f["indice"].iloc[0])) * 100.0
+            with col_i2:
+                fig_pi = go.Figure(go.Bar(
+                    x=df_u_rank["Mill_USD"], y=df_u_rank["Uso Económico"], orientation="h",
+                    marker_color=AZUL,
+                    text=[f"USD {fmt_ar(v, 0)} M ({fmt_ar(p, 1)}%)" for v, p in zip(df_u_rank["Mill_USD"], df_u_rank["Pct"])],
+                    textposition="outside", cliponaxis=False,
+                    hovertemplate="<b>%{y}</b>: USD %{x:,.0f} M<extra></extra>"
+                ))
+                vmax_i = float(df_u_rank["Mill_USD"].max()) if not df_u_rank.empty else 1000
+                fig_pi = estilizar_fig(fig_pi, titulo_x="Millones de USD acumulados", es_fecha=False, horizontal=True, dec_hover=0, fuente="INDEC (ICA)")
+                fig_pi.update_layout(title="Ranking de Importaciones por Uso (Período)")
+                fig_pi.update_xaxes(range=[0, vmax_i * 1.45])
+                st.plotly_chart(fig_pi, use_container_width=True)
 
-                r1, r2, r3 = st.columns(3)
-                r1.metric(f"Variación del Dólar ({fmt_mes_es(comp_f.index[0])} – {fmt_mes_es(comp_f.index[-1])})", f"{fmt_ar(var_tc_acum, 1)}%")
-                r2.metric("Inflación acumulada (mismo período)", f"{fmt_ar(var_ipc_acum, 1)}%")
-                r3.metric(estado, f"{fmt_ar(abs(var_tcr_acum), 1)}%", delta=f"Tipo de cambio real {fmt_ar(var_tcr_acum, 1)}%")
+        with st.expander("¿Qué incluye cada rubro de exportación y uso económico de importación?"):
+            st.markdown(
+                "- **Exportaciones (FOB):** **PP** (granos, oleaginosas, frutas, pesca sin procesar), **MOA** (harina y aceite de soja, carnes, lácteos, vino), **MOI** (autos, autopartes, químicos, acero, maquinaria) y **CyE** (petróleo crudo, gas natural, energía — impulsado por Vaca Muerta).\n"
+                "- **Importaciones (CIF):** **Bienes Intermedios** (insumos industriales, químicos, metales), **Bienes de Capital** (maquinaria y equipos productivos), **Piezas y Accesorios** (autopartes y repuestos), **Bienes de Consumo** (bienes finales), **Combustibles y Lubricantes**, y **Vehículos Automotores de Pasajeros**."
+            )
 
-                col_tc1, col_tc2 = st.columns(2)
-                with col_tc1:
-                    fig_vs = go.Figure()
-                    fig_vs.add_trace(go.Bar(x=comp_f.index, y=comp_f["var_tc_m"], name="Variación mensual Dólar (%)", marker_color=AZUL))
-                    fig_vs.add_trace(go.Bar(x=comp_f.index, y=comp_f["var_mensual"], name="Inflación mensual IPC (%)", marker_color=TERRACOTA))
-                    fig_vs.update_layout(barmode="group", title="Variación Mensual: Dólar vs. Inflación (%)", xaxis_title="Mes", yaxis_title="% mensual", hovermode="x unified")
-                    st.plotly_chart(fig_vs, use_container_width=True)
+# ==================== TAB 3: SOCIOS COMERCIALES (PAÍSES) ====================
+with tab_paises:
+    if df_paises.empty or not lista_paises:
+        st.info("Los datos bilaterales por país (INDEC) no respondieron en esta consulta.")
+    else:
+        ventana_p = st.radio(
+            "Ventana de análisis bilateral:",
+            ["Últimos 4 trimestres (12M)", "Último trimestre oficial", "Todo el rango seleccionado"],
+            horizontal=True,
+            key="ventana_paises"
+        )
+        if ventana_p == "Último trimestre oficial":
+            sub_p = df_paises.tail(1)
+            etq_p = fmt_trim_es(sub_p["fecha"].iloc[-1])
+        elif ventana_p == "Últimos 4 trimestres (12M)":
+            sub_p = df_paises.tail(4)
+            etq_p = f"{fmt_trim_es(sub_p['fecha'].iloc[0])} – {fmt_trim_es(sub_p['fecha'].iloc[-1])}"
+        else:
+            sub_p = df_paises[(df_paises["fecha"] >= f_ini) & (df_paises["fecha"] <= f_fin_limite)]
+            if sub_p.empty:
+                sub_p = df_paises.tail(4)
+            etq_p = f"{fmt_trim_es(sub_p['fecha'].iloc[0])} – {fmt_trim_es(sub_p['fecha'].iloc[-1])}"
 
-                with col_tc2:
-                    fig_tcr = px.line(
-                        comp_f.reset_index(), x="fecha", y="tcr_base100",
-                        title="Tipo de Cambio Real Local (Base 100 al inicio del rango)",
-                        labels={"fecha": "Mes", "tcr_base100": "Índice Real (Base 100)"},
-                        color_discrete_sequence=[MARINO]
-                    )
-                    fig_tcr.add_hline(y=100, line_dash="dot", line_color=GRIS)
-                    fig_tcr.update_layout(hovermode="x unified")
-                    st.plotly_chart(fig_tcr, use_container_width=True)
-    except Exception:
-        st.error("No se pudieron cargar los datos de tipo de cambio.")
+        filas_p = []
+        for pais in lista_paises:
+            e_val = float(sub_p[f"expo_{pais}"].sum()) if f"expo_{pais}" in sub_p.columns else 0.0
+            i_val = float(sub_p[f"impo_{pais}"].sum()) if f"impo_{pais}" in sub_p.columns else 0.0
+            filas_p.append({"País": pais, "Exportaciones": e_val, "Importaciones": i_val, "Saldo": e_val - i_val})
+        df_rank_p = pd.DataFrame(filas_p)
 
-# ==================== SUBSECCIÓN 2: COMERCIO EXTERIOR (ICA) ====================
-with tab_ica:
-    try:
-        st.subheader("1. Balanza Comercial — Exportaciones (FOB), Importaciones (CIF) y Saldo")
-        df_ica = obtener_csv_ckan_inteligente(
-            [
-                "sspm-intercambio-comercial-argentino-ica",
-                "sspm-comercio-exterior-intercambio-comercial-argentino",
-            ],
-            "intercambio comercial argentino exportaciones importaciones",
-            palabras_recurso=["mensual", "valor", "millones", "ica"],
-            excluir_recurso=["anual", "trimestral", "precio", "cantidad"],
-            min_cols=3
+        top_exp = df_rank_p.sort_values("Exportaciones", ascending=False).iloc[0]
+        top_imp = df_rank_p.sort_values("Importaciones", ascending=False).iloc[0]
+        top_sup = df_rank_p.sort_values("Saldo", ascending=False).iloc[0]
+        top_def = df_rank_p.sort_values("Saldo", ascending=True).iloc[0]
+
+        p1, p2, p3, p4 = st.columns(4)
+        p1.metric(f"Principal destino Expo ({etq_p})", top_exp["País"], delta=f"USD {fmt_ar(top_exp['Exportaciones'], 0)} M", delta_color="off")
+        p2.metric("Principal origen Impo", top_imp["País"], delta=f"USD {fmt_ar(top_imp['Importaciones'], 0)} M", delta_color="off")
+        p3.metric("Mayor Superávit Bilateral", top_sup["País"], delta=f"+USD {fmt_ar(top_sup['Saldo'], 0)} M", delta_color="off")
+        p4.metric("Mayor Déficit Bilateral", top_def["País"], delta=f"USD {fmt_ar(top_def['Saldo'], 0)} M", delta_color="off")
+
+        col_p1, col_p2 = st.columns(2)
+        with col_p1:
+            r_exp = df_rank_p.sort_values("Exportaciones")
+            fig_pe = go.Figure(go.Bar(
+                x=r_exp["Exportaciones"], y=r_exp["País"], orientation="h",
+                marker_color=AZUL,
+                text=r_exp["Exportaciones"].apply(lambda v: f"USD {fmt_ar(v, 0)} M"),
+                textposition="outside", cliponaxis=False,
+                hovertemplate="<b>%{y}</b>: USD %{x:,.0f} M<extra></extra>"
+            ))
+            fig_pe = estilizar_fig(fig_pe, titulo_x="Millones de USD (FOB)", es_fecha=False, horizontal=True, dec_hover=0, altura=460, fuente="INDEC / datos.gob.ar")
+            fig_pe.update_layout(title=f"¿A qué países exportamos más? ({etq_p})")
+            fig_pe.update_xaxes(range=[0, float(r_exp["Exportaciones"].max()) * 1.32])
+            st.plotly_chart(fig_pe, use_container_width=True)
+
+        with col_p2:
+            r_imp = df_rank_p.sort_values("Importaciones")
+            fig_pi = go.Figure(go.Bar(
+                x=r_imp["Importaciones"], y=r_imp["País"], orientation="h",
+                marker_color=BORDO,
+                text=r_imp["Importaciones"].apply(lambda v: f"USD {fmt_ar(v, 0)} M"),
+                textposition="outside", cliponaxis=False,
+                hovertemplate="<b>%{y}</b>: USD %{x:,.0f} M<extra></extra>"
+            ))
+            fig_pi = estilizar_fig(fig_pi, titulo_x="Millones de USD", es_fecha=False, horizontal=True, dec_hover=0, altura=460, fuente="INDEC / datos.gob.ar")
+            fig_pi.update_layout(title=f"¿De qué países importamos más? ({etq_p})")
+            fig_pi.update_xaxes(range=[0, float(r_imp["Importaciones"].max()) * 1.32])
+            st.plotly_chart(fig_pi, use_container_width=True)
+
+        # Saldo comercial bilateral por país
+        r_sal = df_rank_p.sort_values("Saldo")
+        fig_ps = go.Figure(go.Bar(
+            x=r_sal["Saldo"], y=r_sal["País"], orientation="h",
+            marker_color=[VERDE if v >= 0 else TERRACOTA for v in r_sal["Saldo"]],
+            text=r_sal["Saldo"].apply(lambda v: f"{'+' if v >= 0 else ''}USD {fmt_ar(v, 0)} M"),
+            textposition="outside", cliponaxis=False,
+            hovertemplate="<b>%{y}</b>: USD %{x:,.0f} M<extra></extra>"
+        ))
+        fig_ps.add_vline(x=0, line_color=GRIS, line_width=1)
+        smin, smax = float(r_sal["Saldo"].min()), float(r_sal["Saldo"].max())
+        spad = max((smax - smin) * 0.22, 500.0)
+        fig_ps = estilizar_fig(fig_ps, titulo_x="Saldo Comercial (Millones de USD)", es_fecha=False, horizontal=True, dec_hover=0, altura=470, fuente="INDEC / datos.gob.ar")
+        fig_ps.update_layout(title=f"Saldo Comercial Bilateral por País — Superávit vs. Déficit ({etq_p})")
+        fig_ps.update_xaxes(range=[min(smin - spad, -500), max(smax + spad, 500)])
+        st.plotly_chart(fig_ps, use_container_width=True)
+
+        st.markdown(f"**Detalle bilateral — {etq_p} (Millones de USD)**")
+        tbl_p = df_rank_p.sort_values("Exportaciones", ascending=False).copy()
+        tbl_p["Exportaciones (USD M)"] = tbl_p["Exportaciones"].apply(lambda x: fmt_ar(x, 0))
+        tbl_p["Importaciones (USD M)"] = tbl_p["Importaciones"].apply(lambda x: fmt_ar(x, 0))
+        tbl_p["Saldo (USD M)"] = tbl_p["Saldo"].apply(lambda x: f"{'+' if x >= 0 else ''}{fmt_ar(x, 0)}")
+        st.dataframe(tbl_p[["País", "Exportaciones (USD M)", "Importaciones (USD M)", "Saldo (USD M)"]], use_container_width=True, hide_index=True)
+
+# ==================== TAB 4: VOLÚMENES, PRECIOS Y TÉRMINOS DEL INTERCAMBIO ====================
+with tab_vol:
+    if df_vol.empty:
+        st.info("Los índices de precios, cantidades y términos del intercambio no respondieron en esta consulta.")
+    else:
+        df_vol["trimestre"] = df_vol["fecha"].apply(fmt_trim_es)
+        vol_f = df_vol[(df_vol["fecha"] >= f_ini) & (df_vol["fecha"] <= f_fin_limite)].copy()
+        if vol_f.empty:
+            vol_f = df_vol.tail(16).copy()
+
+        ult_v = vol_f.iloc[-1]
+        v1, v2, v3, v4 = st.columns(4)
+        v1.metric(
+            f"Volumen Exportado ({ult_v['trimestre']})",
+            f"{fmt_ar(ult_v['expo_cantidad'], 1)}",
+            delta=f"Var. i.a.: {fmt_ar(ult_v.get('expo_cantidad_ia'), 1)}%" if pd.notna(ult_v.get("expo_cantidad_ia")) else None
+        )
+        v2.metric(
+            "Precios de Exportación",
+            f"{fmt_ar(ult_v['expo_precio'], 1)}",
+            delta=f"Var. i.a.: {fmt_ar(ult_v.get('expo_precio_ia'), 1)}%" if pd.notna(ult_v.get("expo_precio_ia")) else None
+        )
+        v3.metric(
+            "Volumen Importado",
+            f"{fmt_ar(ult_v['impo_cantidad'], 1)}",
+            delta=f"Var. i.a.: {fmt_ar(ult_v.get('impo_cantidad_ia'), 1)}%" if pd.notna(ult_v.get("impo_cantidad_ia")) else None
+        )
+        v4.metric(
+            "Términos del Intercambio",
+            f"{fmt_ar(ult_v['tdi'], 1)}",
+            delta=f"Var. i.a.: {fmt_ar(ult_v.get('tdi_ia'), 1)}%" if pd.notna(ult_v.get("tdi_ia")) else None
         )
 
-        if df_ica.empty:
-            st.info("Los datos de Comercio Exterior (ICA) no respondieron en esta consulta.")
-        else:
-            col_f = df_ica.columns[0]
-            c_expo = buscar_columna(df_ica, ["exportacion.*total|total.*exportacion|exportaciones_fob"], excluir=["var", "pp", "moa", "moi", "combust", "precio"])
-            if not c_expo:
-                c_expo = buscar_columna(df_ica, ["exportacion"], excluir=["var", "pp", "moa", "moi", "combust", "primar", "agro", "indus", "precio", "cantidad"])
+        col_v1, col_v2 = st.columns(2)
+        with col_v1:
+            fig_ve = go.Figure()
+            fig_ve.add_trace(go.Scatter(x=vol_f["trimestre"], y=vol_f["expo_cantidad"], name="Cantidades / Volumen", mode="lines+markers", line=dict(color=AZUL, width=2.6)))
+            fig_ve.add_trace(go.Scatter(x=vol_f["trimestre"], y=vol_f["expo_precio"], name="Precios", mode="lines+markers", line=dict(color=OCRE, width=2.2, dash="dot")))
+            fig_ve = estilizar_fig(fig_ve, titulo_y="Índice (2004 = 100)", es_fecha=False, zoom_y=True, dec_hover=1, fuente="INDEC / datos.gob.ar")
+            fig_ve.update_layout(title="Exportaciones: Volumen Físico (Cantidades) vs. Precios")
+            fig_ve.update_xaxes(tickangle=-35)
+            st.plotly_chart(fig_ve, use_container_width=True)
 
-            c_impo = buscar_columna(df_ica, ["importacion.*total|total.*importacion|importaciones_cif"], excluir=["var", "capital", "intermed", "consumo", "combust", "vehic", "precio"])
-            if not c_impo:
-                c_impo = buscar_columna(df_ica, ["importacion"], excluir=["var", "capital", "intermed", "consumo", "combust", "vehic", "piezas", "precio", "cantidad"])
+        with col_v2:
+            fig_vi = go.Figure()
+            fig_vi.add_trace(go.Scatter(x=vol_f["trimestre"], y=vol_f["impo_cantidad"], name="Cantidades / Volumen", mode="lines+markers", line=dict(color=BORDO, width=2.6)))
+            fig_vi.add_trace(go.Scatter(x=vol_f["trimestre"], y=vol_f["impo_precio"], name="Precios", mode="lines+markers", line=dict(color=CELESTE, width=2.2, dash="dot")))
+            fig_vi = estilizar_fig(fig_vi, titulo_y="Índice (2004 = 100)", es_fecha=False, zoom_y=True, dec_hover=1, fuente="INDEC / datos.gob.ar")
+            fig_vi.update_layout(title="Importaciones: Volumen Físico (Cantidades) vs. Precios")
+            fig_vi.update_xaxes(tickangle=-35)
+            st.plotly_chart(fig_vi, use_container_width=True)
 
-            if not c_expo or not c_impo:
-                st.warning("No se pudieron identificar automáticamente las columnas totales de exportaciones e importaciones.")
-            else:
-                df_bal = pd.DataFrame({
-                    "fecha": df_ica[col_f],
-                    "expo": df_ica[c_expo],
-                    "impo": df_ica[c_impo],
-                }).dropna().sort_values("fecha")
-                df_bal["saldo"] = df_bal["expo"] - df_bal["impo"]
-                df_bal["saldo_12m"] = df_bal["saldo"].rolling(12).sum()
+        fig_tdi = go.Figure(go.Scatter(
+            x=vol_f["trimestre"], y=vol_f["tdi"], name="Términos del Intercambio (2004=100)",
+            mode="lines+markers", line=dict(color=TEAL_OSCURO, width=2.6),
+            fill="tozeroy", fillcolor="rgba(15,118,110,0.10)"
+        ))
+        fig_tdi.add_hline(y=100, line_dash="dot", line_color=GRIS)
+        fig_tdi = estilizar_fig(fig_tdi, titulo_y="Índice (2004 = 100)", es_fecha=False, zoom_y=True, dec_hover=1, fuente="INDEC / datos.gob.ar")
+        fig_tdi.update_layout(title="Índice de Términos del Intercambio (Precio Expo / Precio Impo, Base 2004 = 100)")
+        fig_tdi.update_xaxes(tickangle=-35)
+        st.plotly_chart(fig_tdi, use_container_width=True)
 
-                bal_f = df_bal[(df_bal["fecha"] >= f_ini) & (df_bal["fecha"] <= f_fin_limite)]
+# ==================== TAB 5: BALANZA DE PAGOS Y CUENTA CORRIENTE ====================
+with tab_bp:
+    if df_bp.empty:
+        st.info("Las series de Balanza de Pagos y Cuenta Corriente (INDEC) no respondieron en esta consulta.")
+    else:
+        df_bp["trimestre"] = df_bp["fecha"].apply(fmt_trim_es)
+        bp_f = df_bp[(df_bp["fecha"] >= f_ini) & (df_bp["fecha"] <= f_fin_limite)].copy()
+        if bp_f.empty:
+            bp_f = df_bp.tail(16).copy()
 
-                if not bal_f.empty:
-                    ult_b = bal_f.iloc[-1]
-                    k1, k2, k3, k4 = st.columns(4)
-                    k1.metric("Último dato oficial", fmt_mes_es(ult_b["fecha"]))
-                    k2.metric("Exportaciones (FOB)", f"USD {fmt_ar(ult_b['expo'], 0)} mill.")
-                    k3.metric("Importaciones (CIF)", f"USD {fmt_ar(ult_b['impo'], 0)} mill.")
-                    k4.metric(
-                        "Saldo Comercial del Mes",
-                        f"USD {fmt_ar(ult_b['saldo'], 0)} mill.",
-                        delta=f"Acum. 12M: USD {fmt_ar(ult_b['saldo_12m'], 0)} M" if pd.notna(ult_b["saldo_12m"]) else None
-                    )
+        ult_bp = bp_f.iloc[-1]
+        b1, b2, b3, b4 = st.columns(4)
+        b1.metric("Último trimestre oficial", ult_bp["trimestre"])
+        b2.metric(
+            "Cuenta Corriente",
+            f"USD {fmt_ar(ult_bp['cuenta_corriente'], 0)} M",
+            delta=f"Acum. 4T: USD {fmt_ar(ult_bp['cc_4t'], 0)} M" if pd.notna(ult_bp.get("cc_4t")) else None,
+            delta_color="off"
+        )
+        b3.metric("Bienes (Saldo FOB-FOB)", f"USD {fmt_ar(ult_bp.get('bienes'), 0)} M")
+        b4.metric("Servicios (Turismo, Fletes, etc.)", f"USD {fmt_ar(ult_bp.get('servicios'), 0)} M")
 
-                    fig_ica = go.Figure()
-                    fig_ica.add_trace(go.Bar(
-                        x=bal_f["fecha"], y=bal_f["saldo"], name="Saldo Comercial (Mill. USD)",
-                        marker_color=[VERDE if v >= 0 else TERRACOTA for v in bal_f["saldo"]], opacity=0.55
-                    ))
-                    fig_ica.add_trace(go.Scatter(x=bal_f["fecha"], y=bal_f["expo"], name="Exportaciones FOB", line=dict(color=AZUL, width=2.5)))
-                    fig_ica.add_trace(go.Scatter(x=bal_f["fecha"], y=bal_f["impo"], name="Importaciones CIF", line=dict(color=BORDO, width=2.2, dash="dot")))
-                    fig_ica.add_hline(y=0, line_color=GRIS, line_width=1)
-                    fig_ica.update_layout(
-                        title="Intercambio Comercial Argentino — Exportaciones, Importaciones y Saldo (Millones de USD)",
-                        xaxis_title="Mes", yaxis_title="Millones de USD", hovermode="x unified"
-                    )
-                    st.plotly_chart(fig_ica, use_container_width=True)
+        col_bp1, col_bp2 = st.columns(2)
+        with col_bp1:
+            fig_cc = go.Figure()
+            for col_c, nom_c, color_c in [
+                ("bienes", "Bienes", VERDE),
+                ("servicios", "Servicios", OCRE),
+                ("ingreso_primario", "Ingreso Primario (Intereses/Util.)", TERRACOTA),
+                ("ingreso_secundario", "Ingreso Secundario", CELESTE),
+            ]:
+                if col_c in bp_f.columns and bp_f[col_c].notna().any():
+                    fig_cc.add_trace(go.Bar(x=bp_f["trimestre"], y=bp_f[col_c], name=nom_c, marker_color=color_c))
+            fig_cc.add_trace(go.Scatter(
+                x=bp_f["trimestre"], y=bp_f["cuenta_corriente"],
+                name="Cuenta Corriente Total", mode="lines+markers",
+                line=dict(color=MARINO, width=2.8)
+            ))
+            fig_cc.add_hline(y=0, line_color=GRIS, line_width=1)
+            fig_cc = estilizar_fig(fig_cc, titulo_y="Millones de USD", es_fecha=False, dec_hover=0, fuente="INDEC (Balanza de Pagos)")
+            fig_cc.update_layout(barmode="relative", title="Cuenta Corriente y sus Componentes (Millones de USD)")
+            fig_cc.update_xaxes(tickangle=-35)
+            st.plotly_chart(fig_cc, use_container_width=True)
 
-                # --- Bloque 2: Grandes Rubros de Exportación (PP, MOA, MOI, CyE) ---
-                c_pp = buscar_columna(df_ica, ["primarios|pp"], excluir=["var", "import", "precio"])
-                c_moa = buscar_columna(df_ica, ["agropecuario|moa"], excluir=["var", "import", "precio"])
-                c_moi = buscar_columna(df_ica, ["industrial|moi"], excluir=["var", "import", "precio"])
-                c_cye = buscar_columna(df_ica, ["combustibles|energia|cye"], excluir=["var", "import", "lubricant", "precio"])
+        with col_bp2:
+            fig_bp = go.Figure()
+            for col_c, nom_c, color_c in [
+                ("cuenta_corriente", "Cuenta Corriente", AZUL),
+                ("cuenta_financiera", "Cuenta Financiera", OCRE),
+                ("var_reservas", "Activos de Reserva", VERDE),
+            ]:
+                if col_c in bp_f.columns and bp_f[col_c].notna().any():
+                    fig_bp.add_trace(go.Bar(x=bp_f["trimestre"], y=bp_f[col_c], name=nom_c, marker_color=color_c))
+            fig_bp.add_hline(y=0, line_color=GRIS, line_width=1)
+            fig_bp = estilizar_fig(fig_bp, titulo_y="Millones de USD", es_fecha=False, dec_hover=0, fuente="INDEC (Balanza de Pagos)")
+            fig_bp.update_layout(barmode="group", title="Balanza de Pagos: Cuenta Corriente, Financiera y Reservas")
+            fig_bp.update_xaxes(tickangle=-35)
+            st.plotly_chart(fig_bp, use_container_width=True)
 
-                rubros_ok = {
-                    "Productos Primarios (PP)": c_pp,
-                    "Manuf. Agropecuarias (MOA)": c_moa,
-                    "Manuf. Industriales (MOI)": c_moi,
-                    "Combustibles y Energía (CyE)": c_cye,
-                }
-                rubros_ok = {k: v for k, v in rubros_ok.items() if v is not None}
-
-                if len(rubros_ok) >= 3:
-                    st.markdown("---")
-                    st.subheader("2. Exportaciones por Grandes Rubros")
-                    df_rub = df_ica[[col_f] + list(rubros_ok.values())].dropna().sort_values(col_f)
-                    df_rub.columns = ["fecha"] + list(rubros_ok.keys())
-                    rub_f = df_rub[(df_rub["fecha"] >= f_ini) & (df_rub["fecha"] <= f_fin_limite)]
-
-                    if not rub_f.empty:
-                        col_r1, col_r2 = st.columns([1.65, 1.0])
-                        with col_r1:
-                            fig_rub = px.bar(
-                                rub_f, x="fecha", y=list(rubros_ok.keys()),
-                                title="Evolución Mensual de Exportaciones por Gran Rubro (Millones de USD)",
-                                labels={"fecha": "Mes", "value": "Millones de USD", "variable": "Rubro"},
-                                color_discrete_sequence=[VERDE, AZUL, MARINO, OCRE]
-                            )
-                            fig_rub.update_layout(hovermode="x unified")
-                            st.plotly_chart(fig_rub, use_container_width=True)
-
-                        with col_r2:
-                            totales_rub = rub_f[list(rubros_ok.keys())].sum()
-                            fig_pie = go.Figure(data=[go.Pie(
-                                labels=totales_rub.index.tolist(),
-                                values=totales_rub.values.tolist(),
-                                hole=0.5,
-                                marker_colors=[VERDE, AZUL, MARINO, OCRE]
-                            )])
-                            fig_pie.update_layout(title="Participación Acumulada en el Período")
-                            st.plotly_chart(fig_pie, use_container_width=True)
-
-                with st.expander("¿Qué significan FOB, CIF y los 4 Grandes Rubros de Exportación?"):
-                    st.markdown(
-                        "- **Exportaciones FOB (*Free on Board*):** Valor de la mercadería puesta en puerto/aduana de salida en Argentina, sin flete ni seguro internacional.\n"
-                        "- **Importaciones CIF (*Cost, Insurance and Freight*):** Valor de la mercadería ingresada al país incluyendo el costo del flete y el seguro hasta puerto argentino.\n"
-                        "- **Grandes Rubros:** **PP** (granos, semillas, frutas, pesca sin procesar), **MOA** (harina y aceite de soja, carnes, lácteos, vino), **MOI** (autos, autopartes, químicos, acero) y **CyE** (petróleo crudo, gas natural, energía eléctrica — hoy el rubro de mayor crecimiento estructural por Vaca Muerta)."
-                    )
-    except Exception:
-        st.error("No se pudieron cargar los datos de Comercio Exterior.")
+        with st.expander("¿Cuál es la diferencia entre Balanza Comercial (ICA), Cuenta Corriente y Balanza de Pagos?"):
+            st.markdown(
+                "- **Balanza Comercial (ICA):** Mide solo el intercambio físico de **bienes** (Exportaciones FOB menos Importaciones CIF, publicación mensual).\n"
+                "- **Cuenta Corriente:** Suma el saldo de **Bienes** + **Servicios** (turismo, fletes, software/SBC) + **Ingreso Primario** (intereses de deuda y giro de utilidades/dividendos) + **Ingreso Secundario** (remesas y transferencias).\n"
+                "- **Balanza de Pagos (Cuenta Financiera y Reservas):** Registra además cómo se financia un déficit o se invierte un superávit de cuenta corriente (inversión directa, deuda, préstamos de organismos y variación de reservas internacionales del BCRA)."
+            )

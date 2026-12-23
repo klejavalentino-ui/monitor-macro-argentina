@@ -14,31 +14,27 @@ st.caption("Tablero ejecutivo con datos oficiales en vivo de INDEC, BCRA y Minis
 
 f_ini, f_fin_limite = obtener_rango_fechas()
 
-# --- Carga aislada de indicadores clave ---
-try:
-    df_ipc_ng, _ = cargar_ipc_general()
-except Exception:
-    df_ipc_ng = pd.DataFrame()
+from concurrent.futures import ThreadPoolExecutor
 
-try:
-    df_emae = cargar_emae_oficial()
-except Exception:
-    df_emae = pd.DataFrame()
+# --- Carga concurrente de indicadores clave para acelerar el inicio ---
+def _safe(fn, default):
+    try:
+        return fn()
+    except Exception:
+        return default
 
-try:
-    df_tc, ult_tc = cargar_tc_mayorista()
-except Exception:
-    df_tc, ult_tc = pd.DataFrame(), None
+with ThreadPoolExecutor(max_workers=5) as ex:
+    fut_ipc = ex.submit(_safe, cargar_ipc_general, (pd.DataFrame(), pd.DataFrame()))
+    fut_emae = ex.submit(_safe, cargar_emae_oficial, pd.DataFrame())
+    fut_tc = ex.submit(_safe, cargar_tc_mayorista, (pd.DataFrame(), None))
+    fut_res = ex.submit(_safe, lambda: cargar_bcra_serie(1, desde="2023-01-01", hasta=HOY_STR), pd.DataFrame())
+    fut_tasa = ex.submit(_safe, cargar_tasa_referencia_ult, ("Tasa de Referencia", None, "—"))
 
-try:
-    df_res = cargar_bcra_serie(1, desde="2023-01-01", hasta=HOY_STR)
-except Exception:
-    df_res = pd.DataFrame()
-
-try:
-    nom_tasa, ult_tasa, fecha_tasa = cargar_tasa_referencia_ult()
-except Exception:
-    nom_tasa, ult_tasa, fecha_tasa = "Tasa de Referencia", None, "—"
+    df_ipc_ng, _ = fut_ipc.result()
+    df_emae = fut_emae.result()
+    df_tc, ult_tc = fut_tc.result()
+    df_res = fut_res.result()
+    nom_tasa, ult_tasa, fecha_tasa = fut_tasa.result()
 
 # --- Fila 1: KPIs principales ---
 c1, c2, c3, c4 = st.columns(4)
