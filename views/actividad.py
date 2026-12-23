@@ -17,7 +17,7 @@ from utils import (
     cargar_ipc_general, cargar_tc_mayorista, cargar_datos_gob,
     cargar_ucii_industria, cargar_ipi_sectores, cargar_isac_insumos,
     cargar_empleo_sipa_modalidad, cargar_empleo_sipa_ramas,
-    cargar_empresas_oede, cargar_salarios_indec_ripte
+    cargar_empresas_oede, cargar_salarios_indec_ripte, cargar_salarios_oede
 )
 
 st.header("Actividad Económica, Sectores, Empleo y Salarios")
@@ -108,6 +108,44 @@ def _parse_hoja_og(raw):
                     filas.append(item)
             if len(filas) >= 8:
                 return pd.DataFrame(filas).drop_duplicates("fecha").sort_values("fecha").reset_index(drop=True)
+
+    # Formato vertical (ej. sh_oferta_demanda_desest_*.xls: Año | Trimestre | PIB | Importaciones | Consumo privado | ...)
+    r_vhdr, cols_map = None, {}
+    for i in range(min(12, len(raw))):
+        fila_norm = [norm(raw.iloc[i, j]) if pd.notna(raw.iloc[i, j]) else "" for j in range(raw.shape[1])]
+        if any(c in ("pib", "pbi") or "producto interno bruto" in c for c in fila_norm):
+            r_vhdr = i
+            for j, c in enumerate(fila_norm):
+                if (c in ("pib", "pbi") or "producto interno bruto" in c) and "pbi" not in cols_map:
+                    cols_map["pbi"] = j
+                elif "consumo privado" in c and "c_priv" not in cols_map:
+                    cols_map["c_priv"] = j
+                elif "consumo publico" in c and "c_pub" not in cols_map:
+                    cols_map["c_pub"] = j
+                elif "formacion bruta de capital fijo" in c and "fbkf" not in cols_map:
+                    cols_map["fbkf"] = j
+                elif "exportaciones" in c and "expo" not in cols_map:
+                    cols_map["expo"] = j
+                elif "importaciones" in c and "impo" not in cols_map:
+                    cols_map["impo"] = j
+            break
+    if r_vhdr is not None and "pbi" in cols_map:
+        filas_v, curr_yr = [], None
+        for i in range(r_vhdr + 1, len(raw)):
+            v_yr = raw.iloc[i, 0]
+            if pd.notna(v_yr):
+                m_yr = re.search(r"\b(19\d{2}|20\d{2})\b", str(v_yr).replace(".0", ""))
+                if m_yr:
+                    curr_yr = int(m_yr.group(1))
+            q = _detectar_q(raw.iloc[i, 1]) if raw.shape[1] > 1 else None
+            if curr_yr and q:
+                item = {"fecha": pd.Timestamp(curr_yr, (q - 1) * 3 + 1, 1)}
+                for k, c_j in cols_map.items():
+                    item[k] = a_num_smart(pd.Series([raw.iloc[i, c_j]])).iloc[0]
+                if pd.notna(item["pbi"]) and item["pbi"] > 10000:
+                    filas_v.append(item)
+        if len(filas_v) >= 8:
+            return pd.DataFrame(filas_v).drop_duplicates("fecha").sort_values("fecha").reset_index(drop=True)
     return pd.DataFrame()
 
 def _parse_cuadro6_fbkf(raw):
@@ -393,6 +431,7 @@ with ThreadPoolExecutor(max_workers=10) as _ex:
         _ex.submit(cargar_empleo_sipa_ramas),
         _ex.submit(cargar_empresas_oede),
         _ex.submit(cargar_salarios_indec_ripte),
+        _ex.submit(cargar_salarios_oede),
     ]
     for _f in _futs:
         try:
@@ -959,7 +998,12 @@ with tab_ipi:
                     textposition="outside", cliponaxis=False,
                     hovertemplate="<b>%{y}</b>: %{x:.1f}%<extra></extra>"
                 ))
-                fig_ub.add_vline(x=ng_uc, line_dash="dash", line_color=TERRACOTA, line_width=2)
+                fig_ub.add_vline(
+                    x=ng_uc, line_dash="dash", line_color=TERRACOTA, line_width=2,
+                    annotation_text=f"Nivel General ({fmt_ar(ng_uc, 1)}%)",
+                    annotation_position="top right",
+                    annotation_font=dict(color=TERRACOTA, size=11)
+                )
                 fig_ub = estilizar_fig(fig_ub, titulo_x="% de utilización", es_fecha=False, horizontal=True, dec_hover=1, sufijo_y="%", altura=470, fuente="INDEC (UCII)")
                 fig_ub.update_layout(title=f"Capacidad Instalada por Bloque Industrial — {fmt_mes_es(mes_uc_sel)}", showlegend=False)
                 fig_ub.update_xaxes(range=[0, 108])
@@ -1080,23 +1124,39 @@ with tab_lab:
         with r1c1:
             fig_act = go.Figure()
             if "actividad" in eph_f.columns:
-                fig_act.add_trace(go.Scatter(x=eph_f["trimestre"], y=eph_f["actividad"], mode="lines+markers", name="Actividad (%)", line=dict(color=AZUL, width=2.5)))
-            if "empleo" in eph_f.columns:
-                fig_act.add_trace(go.Scatter(x=eph_f["trimestre"], y=eph_f["empleo"], mode="lines+markers", name="Empleo (%)", line=dict(color=VERDE, width=2.5)))
+                fig_act.add_trace(go.Scatter(
+                    x=eph_f["trimestre"], y=eph_f["actividad"],
+                    mode="lines+markers", name="Tasa de Actividad (%)",
+                    line=dict(color=AZUL, width=2.6),
+                    fill="tozeroy", fillcolor="rgba(43,108,176,0.08)"
+                ))
             fig_act = estilizar_fig(fig_act, titulo_y="% población total", es_fecha=False, zoom_y=True, dec_hover=1, sufijo_y="%", fuente="INDEC (EPH)")
-            fig_act.update_layout(title="Tasas de Actividad y Empleo (% de la Población)")
+            fig_act.update_layout(title="Tasa de Actividad (% de la Población)", showlegend=False)
             fig_act.update_xaxes(tickangle=-35)
             st.plotly_chart(fig_act, use_container_width=True)
 
         with r1c2:
-            fig_des = go.Figure()
-            fig_des.add_trace(go.Bar(x=eph_f["trimestre"], y=eph_f["desocupacion"], name="Desocupación (%)", marker_color=TERRACOTA))
-            if "subocupacion" in eph_f.columns and eph_f["subocupacion"].notna().any():
-                fig_des.add_trace(go.Bar(x=eph_f["trimestre"], y=eph_f["subocupacion"], name="Subocupación (%)", marker_color=MARINO))
-            fig_des = estilizar_fig(fig_des, titulo_y="% de la PEA", es_fecha=False, dec_hover=1, sufijo_y="%", fuente="INDEC (EPH)")
-            fig_des.update_layout(barmode="group", title="Tasas de Desocupación y Subocupación (% de la PEA)")
-            fig_des.update_xaxes(tickangle=-35)
-            st.plotly_chart(fig_des, use_container_width=True)
+            fig_emp_t = go.Figure()
+            if "empleo" in eph_f.columns:
+                fig_emp_t.add_trace(go.Scatter(
+                    x=eph_f["trimestre"], y=eph_f["empleo"],
+                    mode="lines+markers", name="Tasa de Empleo (%)",
+                    line=dict(color=VERDE, width=2.6),
+                    fill="tozeroy", fillcolor="rgba(42,157,143,0.08)"
+                ))
+            fig_emp_t = estilizar_fig(fig_emp_t, titulo_y="% población total", es_fecha=False, zoom_y=True, dec_hover=1, sufijo_y="%", fuente="INDEC (EPH)")
+            fig_emp_t.update_layout(title="Tasa de Empleo (% de la Población)", showlegend=False)
+            fig_emp_t.update_xaxes(tickangle=-35)
+            st.plotly_chart(fig_emp_t, use_container_width=True)
+
+        fig_des = go.Figure()
+        fig_des.add_trace(go.Bar(x=eph_f["trimestre"], y=eph_f["desocupacion"], name="Desocupación (%)", marker_color=TERRACOTA))
+        if "subocupacion" in eph_f.columns and eph_f["subocupacion"].notna().any():
+            fig_des.add_trace(go.Bar(x=eph_f["trimestre"], y=eph_f["subocupacion"], name="Subocupación (%)", marker_color=MARINO))
+        fig_des = estilizar_fig(fig_des, titulo_y="% de la PEA", es_fecha=False, dec_hover=1, sufijo_y="%", fuente="INDEC (EPH)")
+        fig_des.update_layout(barmode="group", title="Tasas de Desocupación y Subocupación (% de la PEA)")
+        fig_des.update_xaxes(tickangle=-35)
+        st.plotly_chart(fig_des, use_container_width=True)
 
     # --- 2. Empleo Registrado SIPA: Privado, Público e Independientes ---
     st.markdown("---")
@@ -1120,40 +1180,48 @@ with tab_lab:
         s1.metric(
             f"Total Registrados ({fmt_mes_es(u_sp['fecha'])})",
             f"{fmt_ar(u_sp['total_sin_estac'] / 1000.0, 2)} M",
-            delta=f"{'+' if u_sp['total_sin_estac'] >= i_sp['total_sin_estac'] else ''}{fmt_ar(u_sp['total_sin_estac'] - i_sp['total_sin_estac'], 1)} mil en el rango",
-            delta_color="off"
+            delta=f"{fmt_ar(u_sp['total_sin_estac'] - i_sp['total_sin_estac'], 1)} mil en el rango"
         )
         s2.metric(
             "Asalariados Privados",
             f"{fmt_ar(u_sp['asalariados_priv_sin_estac'] / 1000.0, 2)} M",
-            delta=f"{'+' if u_sp['asalariados_priv_sin_estac'] >= i_sp['asalariados_priv_sin_estac'] else ''}{fmt_ar(u_sp['asalariados_priv_sin_estac'] - i_sp['asalariados_priv_sin_estac'], 1)} mil en el rango",
-            delta_color="off"
+            delta=f"{fmt_ar(u_sp['asalariados_priv_sin_estac'] - i_sp['asalariados_priv_sin_estac'], 1)} mil en el rango"
         )
         s3.metric(
             "Asalariados Públicos",
             f"{fmt_ar(u_sp['asalariados_pub_sin_estac'] / 1000.0, 2)} M",
-            delta=f"{'+' if u_sp['asalariados_pub_sin_estac'] >= i_sp['asalariados_pub_sin_estac'] else ''}{fmt_ar(u_sp['asalariados_pub_sin_estac'] - i_sp['asalariados_pub_sin_estac'], 1)} mil en el rango",
-            delta_color="off"
+            delta=f"{fmt_ar(u_sp['asalariados_pub_sin_estac'] - i_sp['asalariados_pub_sin_estac'], 1)} mil en el rango"
         )
         s4.metric(
             "Independientes (Monotrib. + Autón.)",
             f"{fmt_ar(indep_u / 1000.0, 2)} M",
-            delta=f"{'+' if indep_u >= indep_i else ''}{fmt_ar(indep_u - indep_i, 1)} mil en el rango",
-            delta_color="off"
+            delta=f"{fmt_ar(indep_u - indep_i, 1)} mil en el rango"
         )
 
-        col_sp1, col_sp2 = st.columns(2)
-        with col_sp1:
-            fig_pp = go.Figure()
-            fig_pp.add_trace(go.Scatter(x=sp_f["fecha"], y=sp_f["asalariados_priv_sin_estac"], name="Asalariados Privados", mode="lines", line=dict(color=AZUL, width=2.6)))
-            fig_pp.add_trace(go.Scatter(x=sp_f["fecha"], y=sp_f["asalariados_pub_sin_estac"], name="Asalariados Públicos", mode="lines", line=dict(color=TERRACOTA, width=2.5)))
-            fig_pp.add_trace(go.Scatter(x=sp_f["fecha"], y=sp_f["independientes_monotributo_sin_estac"], name="Monotributistas", mode="lines", line=dict(color=VERDE, width=2.3)))
-            fig_pp = estilizar_fig(fig_pp, titulo_y="Miles de trabajadores (desest.)", zoom_y=True, dec_hover=1, fuente="Sec. de Trabajo (SIPA)")
-            fig_pp.update_layout(title="Evolución del Empleo: Privado vs. Público vs. Monotributo (Miles)")
-            st.plotly_chart(fig_pp, use_container_width=True)
+        # Tres gráficos de barras verticales independientes: Privado, Público y Monotributo
+        b_col1, b_col2, b_col3 = st.columns(3)
+        for col_w, col_df, tit_b, col_bar in [
+            (b_col1, "asalariados_priv_sin_estac", "Asalariados Privados (Miles)", AZUL),
+            (b_col2, "asalariados_pub_sin_estac", "Asalariados Públicos (Miles)", TERRACOTA),
+            (b_col3, "independientes_monotributo_sin_estac", "Monotributistas (Miles)", VERDE),
+        ]:
+            with col_w:
+                s_vals = sp_f[col_df].dropna()
+                fig_bv = go.Figure(go.Bar(
+                    x=sp_f["fecha"], y=sp_f[col_df],
+                    name=tit_b, marker_color=col_bar
+                ))
+                fig_bv = estilizar_fig(fig_bv, titulo_y="Miles de puestos", dec_hover=1, altura=360, fuente="Sec. de Trabajo (SIPA)")
+                fig_bv.update_layout(title=tit_b, showlegend=False)
+                if not s_vals.empty:
+                    vmin_b, vmax_b = float(s_vals.min()), float(s_vals.max())
+                    pad_b = max((vmax_b - vmin_b) * 0.25, vmax_b * 0.015)
+                    fig_bv.update_yaxes(range=[max(0, vmin_b - pad_b), vmax_b + pad_b])
+                st.plotly_chart(fig_bv, use_container_width=True)
 
-        with col_sp2:
-            # Variación neta de puestos en el rango seleccionado por modalidad
+        # Variación neta de puestos en el rango seleccionado por modalidad + ramas
+        col_sp1, col_sp2 = st.columns([1.05, 1.25])
+        with col_sp1:
             mods = [
                 ("Asalariados Privados", float(u_sp["asalariados_priv_sin_estac"] - i_sp["asalariados_priv_sin_estac"])),
                 ("Asalariados Públicos", float(u_sp["asalariados_pub_sin_estac"] - i_sp["asalariados_pub_sin_estac"])),
@@ -1172,40 +1240,43 @@ with tab_lab:
             ))
             fig_mv.add_vline(x=0, line_color=GRIS, line_width=1)
             vmin_m, vmax_m = float(df_mod_v["Cambio_Miles"].min()), float(df_mod_v["Cambio_Miles"].max())
-            mpad = max((vmax_m - vmin_m) * 0.28, 15.0)
-            fig_mv = estilizar_fig(fig_mv, titulo_x="Miles de puestos", es_fecha=False, horizontal=True, dec_hover=1, fuente="Sec. de Trabajo (SIPA)")
-            fig_mv.update_layout(title=f"Creación / Pérdida Neta de Empleo ({fmt_mes_es(i_sp['fecha'])} – {fmt_mes_es(u_sp['fecha'])})", showlegend=False)
+            mpad = max((vmax_m - vmin_m) * 0.30, 15.0)
+            fig_mv = estilizar_fig(fig_mv, titulo_x="Miles de puestos", es_fecha=False, horizontal=True, dec_hover=1, altura=490, fuente="Sec. de Trabajo (SIPA)")
+            fig_mv.update_layout(title=f"Creación / Pérdida Neta ({fmt_mes_es(i_sp['fecha'])} – {fmt_mes_es(u_sp['fecha'])})", showlegend=False)
             fig_mv.update_xaxes(range=[min(vmin_m - mpad, -20), max(vmax_m + mpad, 20)])
             st.plotly_chart(fig_mv, use_container_width=True)
 
-        # Empleo Privado Formal por Rama de Actividad Económica
-        if not df_sipa_r.empty:
-            ramas_cols = [c for c in df_sipa_r.columns if c not in ("fecha", "Total Privado")]
-            u_sr = df_sipa_r.iloc[-1]
-            s_ramas = pd.Series({c: u_sr[c] for c in ramas_cols if pd.notna(u_sr.get(c))}).sort_values()
-            fig_sr = go.Figure(go.Bar(
-                x=s_ramas.values, y=s_ramas.index.tolist(), orientation="h",
-                marker_color=MARINO,
-                text=[f"{fmt_ar(v, 1)} mil" for v in s_ramas.values],
-                textposition="outside", cliponaxis=False,
-                hovertemplate="<b>%{y}</b>: %{x:,.1f} mil trabajadores<extra></extra>"
-            ))
-            fig_sr = estilizar_fig(fig_sr, titulo_x="Miles de asalariados registrados", es_fecha=False, horizontal=True, dec_hover=1, altura=490, fuente="Sec. de Trabajo (SIPA)")
-            fig_sr.update_layout(title=f"¿De qué sectores viene el empleo privado formal? — {fmt_mes_es(u_sr['fecha'])} (Miles)", showlegend=False)
-            fig_sr.update_xaxes(range=[0, float(s_ramas.max()) * 1.24])
-            st.plotly_chart(fig_sr, use_container_width=True)
+        with col_sp2:
+            if not df_sipa_r.empty:
+                ramas_cols = [c for c in df_sipa_r.columns if c not in ("fecha", "Total Privado")]
+                u_sr = df_sipa_r.iloc[-1]
+                s_ramas = pd.Series({c: u_sr[c] for c in ramas_cols if pd.notna(u_sr.get(c))}).sort_values()
+                fig_sr = go.Figure(go.Bar(
+                    x=s_ramas.values, y=s_ramas.index.tolist(), orientation="h",
+                    marker_color=MARINO,
+                    text=[f"{fmt_ar(v, 1)} mil" for v in s_ramas.values],
+                    textposition="outside", cliponaxis=False,
+                    hovertemplate="<b>%{y}</b>: %{x:,.1f} mil trabajadores<extra></extra>"
+                ))
+                fig_sr = estilizar_fig(fig_sr, titulo_x="Miles de asalariados registrados", es_fecha=False, horizontal=True, dec_hover=1, altura=490, fuente="Sec. de Trabajo (SIPA)")
+                fig_sr.update_layout(title=f"Empleo Privado Formal por Sector — {fmt_mes_es(u_sr['fecha'])} (Miles)", showlegend=False)
+                fig_sr.update_xaxes(range=[0, float(s_ramas.max()) * 1.26])
+                st.plotly_chart(fig_sr, use_container_width=True)
+
+        with st.expander("¿Qué significa cada modalidad del SIPA? (Autónomos, Monotributo, Casas Particulares y Monotributo Social)"):
+            st.markdown(
+                "Estos datos surgen de las declaraciones juradas mensuales del **SIPA (Sistema Integrado Previsional Argentino — ARCA / Secretaría de Trabajo)**:\n"
+                "- **Monotributistas:** Trabajadores independientes en el *Régimen Simplificado* (pequeños contribuyentes con tope de facturación anual; pagan una cuota fija mensual que integra impuestos, jubilación y obra social).\n"
+                "- **Autónomos:** Trabajadores independientes en el *Régimen General* (Responsables Inscriptos: profesionales, directores de sociedades o comercios que superan los topes del Monotributo y liquidan IVA, Ganancias y aportes previsionales aparte).\n"
+                "- **Casas Particulares:** Personal doméstico registrado (limpieza, cuidado de personas, jardinería) bajo el régimen especial de la Ley 26.844.\n"
+                "- **Monotributo Social:** Régimen subsidiado por el Estado destinado a emprendedores de la economía social o trabajadores de bajos ingresos en situación de vulnerabilidad."
+            )
 
     # --- 3. Empresas Empleadoras en Argentina: Aperturas, Cierres y Total Activas (OEDE / ARCA) ---
     st.markdown("---")
     st.subheader("3. Empresas Empleadoras en Argentina — Aperturas, Cierres y Stock Activo (OEDE / ARCA)")
     emp_pack = cargar_empresas_oede()
-    modo_emp = st.radio(
-        "Serie demográfica de empresas:",
-        ["Desestacionalizada (tendencia limpia)", "Original (con estacionalidad)"],
-        horizontal=True,
-        key="oede_modo_emp"
-    )
-    df_emp = emp_pack["desest"] if "Desest" in modo_emp and not emp_pack["desest"].empty else emp_pack["original"]
+    df_emp = emp_pack["original"] if not emp_pack["original"].empty else emp_pack["desest"]
 
     if df_emp.empty:
         st.info("No se pudieron cargar los datos de demografía empresarial del OEDE en esta consulta.")
@@ -1224,8 +1295,7 @@ with tab_lab:
         em1.metric(
             f"Empresas Activas ({u_em['trimestre']})",
             f"{fmt_ar(u_em['empresas_activas'], 0)}",
-            delta=f"{'+' if diff_emp >= 0 else ''}{fmt_ar(diff_emp, 0)} vs. {i_em['trimestre']}",
-            delta_color="off"
+            delta=f"{fmt_ar(diff_emp, 0)} vs. {i_em['trimestre']}"
         )
         em2.metric("Empresas Abiertas (Aperturas trim.)", f"+{fmt_ar(u_em['aperturas'], 0)}")
         em3.metric("Empresas Cerradas (Cierres trim.)", f"−{fmt_ar(u_em['cierres'], 0)}")
@@ -1238,7 +1308,7 @@ with tab_lab:
                 name="Empresas empleadoras activas", mode="lines+markers",
                 line=dict(color=MARINO, width=2.6), fill="tozeroy", fillcolor="rgba(29,53,87,0.08)"
             ))
-            fig_ea = estilizar_fig(fig_ea, titulo_y="Cantidad de empresas", es_fecha=False, zoom_y=True, dec_hover=0, fuente="OEDE — Sec. de Trabajo / ARCA")
+            fig_ea = estilizar_fig(fig_ea, titulo_y="Cantidad de empresas", es_fecha=False, zoom_y=True, dec_hover=0, fuente="OEDE — Sec. de Trabajo / ARCA (Serie original)")
             fig_ea.update_layout(title="Total de Empresas Empleadoras Activas en Argentina")
             fig_ea.update_xaxes(tickangle=-35)
             st.plotly_chart(fig_ea, use_container_width=True)
@@ -1252,18 +1322,100 @@ with tab_lab:
                 name="Cambio Neto", mode="lines+markers", line=dict(color=MARINO, width=2.6)
             ))
             fig_ef.add_hline(y=0, line_color=GRIS, line_width=1)
-            fig_ef = estilizar_fig(fig_ef, titulo_y="Empresas por trimestre", es_fecha=False, dec_hover=0, fuente="OEDE — Sec. de Trabajo / ARCA")
+            fig_ef = estilizar_fig(fig_ef, titulo_y="Empresas por trimestre", es_fecha=False, dec_hover=0, fuente="OEDE — Sec. de Trabajo / ARCA (Serie original)")
             fig_ef.update_layout(barmode="relative", title="Aperturas (+) vs. Cierres (−) y Saldo Neto de Empresas")
             fig_ef.update_xaxes(tickangle=-35)
             st.plotly_chart(fig_ef, use_container_width=True)
 
+        st.caption(
+            "Nota metodológica OEDE: Esta serie cuenta únicamente **empleadores del sector privado que declaran al menos 1 trabajador en relación de dependencia en el SIPA**. "
+            "Si un comercio o pyme deja de tener empleados en blanco (por ejemplo, pasando a operar como monotributista o con colaboradores monotributistas), figura como baja del padrón de empleadores aunque el negocio siga abierto."
+        )
+
 # ==================== TAB 6: SALARIOS E INGRESOS ====================
 with tab_sal:
     df_sal, df_rip = cargar_salarios_indec_ripte()
+    oede_sal = cargar_salarios_oede()
+    df_oede_res = oede_sal.get("resumen", pd.DataFrame())
+    df_oede_sec = oede_sal.get("sectores", pd.DataFrame())
     df_ipc_ng, _ = cargar_ipc_general()
     df_tc_s, _ = cargar_tc_mayorista()
 
-    st.subheader("1. Poder Adquisitivo de los Salarios por Sector (Índice de Salarios INDEC vs. IPC)")
+    tc_m_s = pd.DataFrame(columns=["fecha", "tc_m"])
+    if not df_tc_s.empty:
+        tc_m_s = df_tc_s.set_index("fecha")["valor"].resample("MS").mean().reset_index().rename(columns={"valor": "tc_m"})
+
+    # --- 1. SALARIO PROMEDIO Y MEDIANA REGISTRADA + SECTORES MEJOR PAGOS (OEDE / SIPA) ---
+    st.subheader("1. Salario Promedio Registrado del Sector Privado y Ranking por Sector (OEDE / SIPA)")
+    if not df_oede_res.empty:
+        os_df = df_oede_res.copy()
+        if not tc_m_s.empty:
+            os_df = pd.merge(os_df, tc_m_s, on="fecha", how="left")
+            os_df["prom_usd"] = os_df["promedio_normal"] / os_df["tc_m"]
+        os_f = os_df[(os_df["fecha"] >= f_ini) & (os_df["fecha"] <= f_fin_limite)].copy()
+        if os_f.empty:
+            os_f = os_df.tail(24).copy()
+
+        u_os = os_f.iloc[-1]
+        k_s1, k_s2, k_s3, k_s4 = st.columns(4)
+        k_s1.metric("Último dato oficial (OEDE)", fmt_mes_es(u_os["fecha"]))
+        k_s2.metric(
+            "Salario Promedio Privado (sin aguinaldo)",
+            f"${fmt_ar(u_os['promedio_normal'], 0)}",
+            delta=f"Con aguinaldo/todo concepto: ${fmt_ar(u_os['promedio_total'], 0)}",
+            delta_color="off"
+        )
+        k_s3.metric(
+            "Salario Mediano Privado (50% cobra menos)",
+            f"${fmt_ar(u_os['mediana_normal'], 0)}" if pd.notna(u_os.get("mediana_normal")) else "—",
+            delta=f"Mediana / Promedio: {fmt_ar(u_os['mediana_normal'] / u_os['promedio_normal'] * 100.0, 1)}%" if pd.notna(u_os.get("mediana_normal")) else None,
+            delta_color="off"
+        )
+        k_s4.metric(
+            "Salario Promedio en USD Oficial",
+            f"USD {fmt_ar(u_os['prom_usd'], 0)}" if pd.notna(u_os.get("prom_usd")) else "—"
+        )
+
+        col_os1, col_os2 = st.columns([1.05, 1.35])
+        with col_os1:
+            fig_pm = go.Figure()
+            fig_pm.add_trace(go.Scatter(x=os_f["fecha"], y=os_f["promedio_normal"] / 1000.0, name="Salario Promedio (Miles $)", mode="lines+markers", line=dict(color=MARINO, width=2.6)))
+            if "mediana_normal" in os_f.columns and os_f["mediana_normal"].notna().any():
+                fig_pm.add_trace(go.Scatter(x=os_f["fecha"], y=os_f["mediana_normal"] / 1000.0, name="Salario Mediano (Miles $)", mode="lines+markers", line=dict(color=VERDE, width=2.4)))
+            fig_pm = estilizar_fig(fig_pm, titulo_y="Miles de $ (normal y perm.)", zoom_y=True, dec_hover=1, altura=490, fuente="OEDE — Sec. de Trabajo (SIPA)")
+            fig_pm.update_layout(title="Evolución del Salario Promedio vs. Mediano Privado (Miles $)")
+            st.plotly_chart(fig_pm, use_container_width=True)
+
+        with col_os2:
+            if not df_oede_sec.empty:
+                u_sec = df_oede_sec.iloc[-1]
+                prom_tot_s = float(u_sec.get("Promedio Total Privado", np.nan))
+                ramas_sal = [c for c in df_oede_sec.columns if c not in ("fecha", "Promedio Total Privado")]
+                s_sal = pd.Series({c: u_sec[c] for c in ramas_sal if pd.notna(u_sec.get(c))}).sort_values()
+                fig_rs = go.Figure(go.Bar(
+                    x=s_sal.values / 1000.0, y=s_sal.index.tolist(), orientation="h",
+                    marker_color=[VERDE if (pd.notna(prom_tot_s) and v >= prom_tot_s) else AZUL for v in s_sal.values],
+                    text=[f"${fmt_ar(v / 1000.0, 0)} mil" for v in s_sal.values],
+                    textposition="outside", cliponaxis=False,
+                    hovertemplate="<b>%{y}</b>: $%{x:,.1f} mil<extra></extra>"
+                ))
+                if pd.notna(prom_tot_s):
+                    fig_rs.add_vline(
+                        x=prom_tot_s / 1000.0, line_dash="dash", line_color=TERRACOTA, line_width=2,
+                        annotation_text=f"Promedio ({fmt_ar(prom_tot_s / 1000.0, 0)} mil)",
+                        annotation_position="top right",
+                        annotation_font=dict(color=TERRACOTA, size=11)
+                    )
+                fig_rs = estilizar_fig(fig_rs, titulo_x="Miles de pesos por mes (bruto, sin aguinaldo)", es_fecha=False, horizontal=True, dec_hover=0, altura=490, fuente="OEDE — Sec. de Trabajo (SIPA)")
+                fig_rs.update_layout(title=f"¿Cuáles son los sectores mejor pagos? — {fmt_mes_es(u_sec['fecha'])}", showlegend=False)
+                fig_rs.update_xaxes(range=[0, float(s_sal.max() / 1000.0) * 1.28])
+                st.plotly_chart(fig_rs, use_container_width=True)
+    else:
+        st.info("No se pudieron cargar las remuneraciones promedio por sector (OEDE) en esta consulta.")
+
+    # --- 2. PODER ADQUISITIVO DE LOS SALARIOS POR SECTOR (INDEC vs. IPC) ---
+    st.markdown("---")
+    st.subheader("2. Poder Adquisitivo de los Salarios por Sector (Índice de Salarios INDEC vs. IPC)")
     if df_sal.empty or df_ipc_ng.empty:
         st.info("No se pudieron cruzar los datos del Índice de Salarios del INDEC con el IPC en esta consulta.")
     else:
@@ -1288,26 +1440,22 @@ with tab_sal:
         w1.metric(
             f"Salario Real General ({fmt_mes_es(u_sr['fecha'])})",
             f"{fmt_ar(u_sr['general_real_ia'], 1)}% i.a.",
-            delta=f"{fmt_ar(u_sr['general_b100'] - 100.0, 1)}% vs. {fmt_mes_es(i_sr['fecha'])}",
-            delta_color="off"
+            delta=f"{fmt_ar(u_sr['general_b100'] - 100.0, 1)}% vs. {fmt_mes_es(i_sr['fecha'])}"
         )
         w2.metric(
             "Privado Registrado (Real)",
             f"{fmt_ar(u_sr['privado_reg_real_ia'], 1)}% i.a.",
-            delta=f"{fmt_ar(u_sr['privado_reg_b100'] - 100.0, 1)}% en el rango",
-            delta_color="off"
+            delta=f"{fmt_ar(u_sr['privado_reg_b100'] - 100.0, 1)}% en el rango"
         )
         w3.metric(
             "Sector Público (Real)",
             f"{fmt_ar(u_sr['publico_real_ia'], 1)}% i.a.",
-            delta=f"{fmt_ar(u_sr['publico_b100'] - 100.0, 1)}% en el rango",
-            delta_color="off"
+            delta=f"{fmt_ar(u_sr['publico_b100'] - 100.0, 1)}% en el rango"
         )
         w4.metric(
             "Privado No Registrado / Informal",
             f"{fmt_ar(u_sr['no_registrado_real_ia'], 1)}% i.a.",
-            delta=f"{fmt_ar(u_sr['no_registrado_b100'] - 100.0, 1)}% en el rango",
-            delta_color="off"
+            delta=f"{fmt_ar(u_sr['no_registrado_b100'] - 100.0, 1)}% en el rango"
         )
 
         col_w1, col_w2 = st.columns(2)
@@ -1332,18 +1480,17 @@ with tab_sal:
 
         st.caption("Nota metodológica INDEC: El capítulo de **salarios no registrados (informales)** tiene un rezago estadístico de 5 meses en la EPH respecto del mes de publicación del índice.")
 
-    # --- 2. RIPTE (Remuneración Imponible Promedio de los Trabajadores Estables) ---
+    # --- 3. RIPTE (Remuneración Imponible Promedio de los Trabajadores Estables) ---
     if not df_rip.empty:
         st.markdown("---")
-        st.subheader("2. Remuneración Promedio de Trabajadores Estables (RIPTE — Pesos Reales y Dólares)")
+        st.subheader("3. Remuneración Imponible Promedio de Trabajadores Estables (RIPTE — Real y Dólares)")
         rp = df_rip.copy()
         if not df_ipc_ng.empty:
             rp = pd.merge(rp, df_ipc_ng[["fecha", "indice"]], on="fecha", how="inner")
             ult_idx_r = float(rp["indice"].iloc[-1])
             rp["ripte_real"] = rp["ripte"] * (ult_idx_r / rp["indice"])
             rp["ripte_real_ia"] = rp["ripte_real"].pct_change(12, fill_method=None) * 100.0
-        if not df_tc_s.empty:
-            tc_m_s = df_tc_s.set_index("fecha")["valor"].resample("MS").mean().reset_index().rename(columns={"valor": "tc_m"})
+        if not tc_m_s.empty:
             rp = pd.merge(rp, tc_m_s, on="fecha", how="left")
             rp["ripte_usd"] = rp["ripte"] / rp["tc_m"]
 

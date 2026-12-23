@@ -8,38 +8,41 @@ import plotly.graph_objects as go
 from utils import (
     AZUL, MARINO, TERRACOTA, OCRE, VERDE, GRIS, BORDO, CELESTE, TEAL_OSCURO,
     fmt_ar, fmt_mes_es, fmt_trim_es, obtener_rango_fechas, estilizar_fig,
-    cargar_ica_mensual, cargar_ica_paises, cargar_ica_volumenes_precios, cargar_balanza_pagos
+    cargar_ica_mensual, cargar_ica_paises, cargar_ica_volumenes_precios,
+    cargar_balanza_pagos, cargar_pii_trimestral
 )
 
 st.header("Comercio Exterior y Balanza de Pagos")
-st.caption("Elaboración: Valentino Kleja  ·  Fuentes oficiales: INDEC (ICA, Índices de Precios y Cantidades, Balanza de Pagos) vía datos.gob.ar")
+st.caption("Elaboración: Valentino Kleja  ·  Fuentes oficiales: INDEC (ICA, Índices de Precios y Cantidades, Balanza de Pagos y Posición de Inversión Internacional) vía datos.gob.ar")
 
 f_ini, f_fin_limite = obtener_rango_fechas()
 
-# Descarga concurrente de los 4 bloques oficiales (cacheados 12–24h tras la primera consulta)
+# Descarga concurrente de los 5 bloques oficiales (cacheados 12–24h tras la primera consulta)
 def _safe(fn, default):
     try:
         return fn()
     except Exception:
         return default
 
-with ThreadPoolExecutor(max_workers=4) as ex:
+with ThreadPoolExecutor(max_workers=5) as ex:
     fut_ica = ex.submit(_safe, cargar_ica_mensual, pd.DataFrame())
     fut_paises = ex.submit(_safe, cargar_ica_paises, (pd.DataFrame(), []))
     fut_vol = ex.submit(_safe, cargar_ica_volumenes_precios, pd.DataFrame())
     fut_bp = ex.submit(_safe, cargar_balanza_pagos, pd.DataFrame())
+    fut_pii = ex.submit(_safe, cargar_pii_trimestral, pd.DataFrame())
 
     df_ica = fut_ica.result()
     df_paises, lista_paises = fut_paises.result()
     df_vol = fut_vol.result()
     df_bp = fut_bp.result()
+    df_pii = fut_pii.result()
 
 tab_bal, tab_sec, tab_paises, tab_vol, tab_bp = st.tabs([
     "Balanza Comercial (ICA)",
     "Sectores (Rubros y Usos)",
     "Socios Comerciales (Países)",
     "Volúmenes y Precios",
-    "Balanza de Pagos y Cuenta Corriente"
+    "Balanza de Pagos y PII"
 ])
 
 # ==================== TAB 1: BALANZA COMERCIAL (ICA) ====================
@@ -304,42 +307,45 @@ with tab_vol:
         v1.metric(
             f"Volumen Exportado ({ult_v['trimestre']})",
             f"{fmt_ar(ult_v['expo_cantidad'], 1)}",
-            delta=f"Var. i.a.: {fmt_ar(ult_v.get('expo_cantidad_ia'), 1)}%" if pd.notna(ult_v.get("expo_cantidad_ia")) else None
+            delta=f"{fmt_ar(ult_v.get('expo_cantidad_ia'), 1)}% i.a." if pd.notna(ult_v.get("expo_cantidad_ia")) else None
         )
         v2.metric(
-            "Precios de Exportación",
-            f"{fmt_ar(ult_v['expo_precio'], 1)}",
-            delta=f"Var. i.a.: {fmt_ar(ult_v.get('expo_precio_ia'), 1)}%" if pd.notna(ult_v.get("expo_precio_ia")) else None
-        )
-        v3.metric(
             "Volumen Importado",
             f"{fmt_ar(ult_v['impo_cantidad'], 1)}",
-            delta=f"Var. i.a.: {fmt_ar(ult_v.get('impo_cantidad_ia'), 1)}%" if pd.notna(ult_v.get("impo_cantidad_ia")) else None
+            delta=f"{fmt_ar(ult_v.get('impo_cantidad_ia'), 1)}% i.a." if pd.notna(ult_v.get("impo_cantidad_ia")) else None
+        )
+        v3.metric(
+            "Precios de Exportación",
+            f"{fmt_ar(ult_v['expo_precio'], 1)}",
+            delta=f"{fmt_ar(ult_v.get('expo_precio_ia'), 1)}% i.a." if pd.notna(ult_v.get("expo_precio_ia")) else None
         )
         v4.metric(
             "Términos del Intercambio",
             f"{fmt_ar(ult_v['tdi'], 1)}",
-            delta=f"Var. i.a.: {fmt_ar(ult_v.get('tdi_ia'), 1)}%" if pd.notna(ult_v.get("tdi_ia")) else None
+            delta=f"{fmt_ar(ult_v.get('tdi_ia'), 1)}% i.a." if pd.notna(ult_v.get("tdi_ia")) else None
         )
 
+        # Gráficos separados: Volúmenes (Cantidades) por un lado, Precios por el otro
         col_v1, col_v2 = st.columns(2)
         with col_v1:
-            fig_ve = go.Figure()
-            fig_ve.add_trace(go.Scatter(x=vol_f["trimestre"], y=vol_f["expo_cantidad"], name="Cantidades / Volumen", mode="lines+markers", line=dict(color=AZUL, width=2.6)))
-            fig_ve.add_trace(go.Scatter(x=vol_f["trimestre"], y=vol_f["expo_precio"], name="Precios", mode="lines+markers", line=dict(color=OCRE, width=2.2, dash="dot")))
-            fig_ve = estilizar_fig(fig_ve, titulo_y="Índice (2004 = 100)", es_fecha=False, zoom_y=True, dec_hover=1, fuente="INDEC / datos.gob.ar")
-            fig_ve.update_layout(title="Exportaciones: Volumen Físico (Cantidades) vs. Precios")
-            fig_ve.update_xaxes(tickangle=-35)
-            st.plotly_chart(fig_ve, use_container_width=True)
+            fig_vq = go.Figure()
+            fig_vq.add_trace(go.Scatter(x=vol_f["trimestre"], y=vol_f["expo_cantidad"], name="Volumen Exportado (Cantidades)", mode="lines+markers", line=dict(color=AZUL, width=2.6)))
+            fig_vq.add_trace(go.Scatter(x=vol_f["trimestre"], y=vol_f["impo_cantidad"], name="Volumen Importado (Cantidades)", mode="lines+markers", line=dict(color=BORDO, width=2.5)))
+            fig_vq.add_hline(y=100, line_dash="dot", line_color=GRIS)
+            fig_vq = estilizar_fig(fig_vq, titulo_y="Índice de Cantidades (2004 = 100)", es_fecha=False, zoom_y=True, dec_hover=1, fuente="INDEC / datos.gob.ar")
+            fig_vq.update_layout(title="Volúmenes Físicos (Cantidades): Exportaciones vs. Importaciones")
+            fig_vq.update_xaxes(tickangle=-35)
+            st.plotly_chart(fig_vq, use_container_width=True)
 
         with col_v2:
-            fig_vi = go.Figure()
-            fig_vi.add_trace(go.Scatter(x=vol_f["trimestre"], y=vol_f["impo_cantidad"], name="Cantidades / Volumen", mode="lines+markers", line=dict(color=BORDO, width=2.6)))
-            fig_vi.add_trace(go.Scatter(x=vol_f["trimestre"], y=vol_f["impo_precio"], name="Precios", mode="lines+markers", line=dict(color=CELESTE, width=2.2, dash="dot")))
-            fig_vi = estilizar_fig(fig_vi, titulo_y="Índice (2004 = 100)", es_fecha=False, zoom_y=True, dec_hover=1, fuente="INDEC / datos.gob.ar")
-            fig_vi.update_layout(title="Importaciones: Volumen Físico (Cantidades) vs. Precios")
-            fig_vi.update_xaxes(tickangle=-35)
-            st.plotly_chart(fig_vi, use_container_width=True)
+            fig_vp = go.Figure()
+            fig_vp.add_trace(go.Scatter(x=vol_f["trimestre"], y=vol_f["expo_precio"], name="Precios de Exportación", mode="lines+markers", line=dict(color=VERDE, width=2.6)))
+            fig_vp.add_trace(go.Scatter(x=vol_f["trimestre"], y=vol_f["impo_precio"], name="Precios de Importación", mode="lines+markers", line=dict(color=OCRE, width=2.5)))
+            fig_vp.add_hline(y=100, line_dash="dot", line_color=GRIS)
+            fig_vp = estilizar_fig(fig_vp, titulo_y="Índice de Precios (2004 = 100)", es_fecha=False, zoom_y=True, dec_hover=1, fuente="INDEC / datos.gob.ar")
+            fig_vp.update_layout(title="Precios del Comercio Exterior: Exportaciones vs. Importaciones")
+            fig_vp.update_xaxes(tickangle=-35)
+            st.plotly_chart(fig_vp, use_container_width=True)
 
         fig_tdi = go.Figure(go.Scatter(
             x=vol_f["trimestre"], y=vol_f["tdi"], name="Términos del Intercambio (2004=100)",
@@ -352,7 +358,7 @@ with tab_vol:
         fig_tdi.update_xaxes(tickangle=-35)
         st.plotly_chart(fig_tdi, use_container_width=True)
 
-# ==================== TAB 5: BALANZA DE PAGOS Y CUENTA CORRIENTE ====================
+# ==================== TAB 5: BALANZA DE PAGOS, CUENTA CORRIENTE Y PII ====================
 with tab_bp:
     if df_bp.empty:
         st.info("Las series de Balanza de Pagos y Cuenta Corriente (INDEC) no respondieron en esta consulta.")
@@ -363,16 +369,23 @@ with tab_bp:
             bp_f = df_bp.tail(16).copy()
 
         ult_bp = bp_f.iloc[-1]
+        st.subheader(f"1. Balanza de Pagos — Principales Resultados ({ult_bp['trimestre']})")
         b1, b2, b3, b4 = st.columns(4)
-        b1.metric("Último trimestre oficial", ult_bp["trimestre"])
-        b2.metric(
+        b1.metric(
             "Cuenta Corriente",
             f"USD {fmt_ar(ult_bp['cuenta_corriente'], 0)} M",
             delta=f"Acum. 4T: USD {fmt_ar(ult_bp['cc_4t'], 0)} M" if pd.notna(ult_bp.get("cc_4t")) else None,
             delta_color="off"
         )
-        b3.metric("Bienes (Saldo FOB-FOB)", f"USD {fmt_ar(ult_bp.get('bienes'), 0)} M")
-        b4.metric("Servicios (Turismo, Fletes, etc.)", f"USD {fmt_ar(ult_bp.get('servicios'), 0)} M")
+        b2.metric("Bienes (Saldo FOB-FOB)", f"USD {fmt_ar(ult_bp.get('bienes'), 0)} M")
+        b3.metric("Servicios (Turismo, Fletes, SBC)", f"USD {fmt_ar(ult_bp.get('servicios'), 0)} M")
+        b4.metric("Ingreso Primario (Intereses/Util.)", f"USD {fmt_ar(ult_bp.get('ingreso_primario'), 0)} M")
+
+        b5, b6, b7, b8 = st.columns(4)
+        b5.metric("Cuenta Financiera", f"USD {fmt_ar(ult_bp.get('cuenta_financiera'), 0)} M")
+        b6.metric("Inversión Directa (Neta)", f"USD {fmt_ar(ult_bp.get('inversion_directa'), 0)} M")
+        b7.metric("Activos de Reserva (Transacc.)", f"USD {fmt_ar(ult_bp.get('var_reservas'), 0)} M")
+        b8.metric("Errores y Omisiones", f"USD {fmt_ar(ult_bp.get('errores_omisiones'), 0)} M")
 
         col_bp1, col_bp2 = st.columns(2)
         with col_bp1:
@@ -397,23 +410,102 @@ with tab_bp:
             st.plotly_chart(fig_cc, use_container_width=True)
 
         with col_bp2:
-            fig_bp = go.Figure()
+            fig_cf = go.Figure()
             for col_c, nom_c, color_c in [
-                ("cuenta_corriente", "Cuenta Corriente", AZUL),
-                ("cuenta_financiera", "Cuenta Financiera", OCRE),
+                ("inversion_directa", "Inversión Directa", AZUL),
+                ("inversion_cartera", "Inversión de Cartera", OCRE),
+                ("otra_inversion", "Otra Inversión (Préstamos/Dep.)", CELESTE),
                 ("var_reservas", "Activos de Reserva", VERDE),
             ]:
                 if col_c in bp_f.columns and bp_f[col_c].notna().any():
-                    fig_bp.add_trace(go.Bar(x=bp_f["trimestre"], y=bp_f[col_c], name=nom_c, marker_color=color_c))
-            fig_bp.add_hline(y=0, line_color=GRIS, line_width=1)
-            fig_bp = estilizar_fig(fig_bp, titulo_y="Millones de USD", es_fecha=False, dec_hover=0, fuente="INDEC (Balanza de Pagos)")
-            fig_bp.update_layout(barmode="group", title="Balanza de Pagos: Cuenta Corriente, Financiera y Reservas")
-            fig_bp.update_xaxes(tickangle=-35)
-            st.plotly_chart(fig_bp, use_container_width=True)
+                    fig_cf.add_trace(go.Bar(x=bp_f["trimestre"], y=bp_f[col_c], name=nom_c, marker_color=color_c))
+            fig_cf.add_trace(go.Scatter(
+                x=bp_f["trimestre"], y=bp_f["cuenta_financiera"],
+                name="Cuenta Financiera Total", mode="lines+markers",
+                line=dict(color=MARINO, width=2.8)
+            ))
+            fig_cf.add_hline(y=0, line_color=GRIS, line_width=1)
+            fig_cf = estilizar_fig(fig_cf, titulo_y="Millones de USD", es_fecha=False, dec_hover=0, fuente="INDEC (Balanza de Pagos)")
+            fig_cf.update_layout(barmode="relative", title="Cuenta Financiera Desagregada (Millones de USD)")
+            fig_cf.update_xaxes(tickangle=-35)
+            st.plotly_chart(fig_cf, use_container_width=True)
 
-        with st.expander("¿Cuál es la diferencia entre Balanza Comercial (ICA), Cuenta Corriente y Balanza de Pagos?"):
-            st.markdown(
-                "- **Balanza Comercial (ICA):** Mide solo el intercambio físico de **bienes** (Exportaciones FOB menos Importaciones CIF, publicación mensual).\n"
-                "- **Cuenta Corriente:** Suma el saldo de **Bienes** + **Servicios** (turismo, fletes, software/SBC) + **Ingreso Primario** (intereses de deuda y giro de utilidades/dividendos) + **Ingreso Secundario** (remesas y transferencias).\n"
-                "- **Balanza de Pagos (Cuenta Financiera y Reservas):** Registra además cómo se financia un déficit o se invierte un superávit de cuenta corriente (inversión directa, deuda, préstamos de organismos y variación de reservas internacionales del BCRA)."
-            )
+        # Tabla resumen de últimos 8 trimestres de la Balanza de Pagos
+        st.markdown("**Resumen trimestral de la Balanza de Pagos (últimos 8 trimestres — Millones de USD)**")
+        cols_tbl_bp = [
+            ("trimestre", "Trimestre"),
+            ("cuenta_corriente", "Cuenta Corriente"),
+            ("bienes", "Bienes"),
+            ("servicios", "Servicios"),
+            ("ingreso_primario", "Ing. Primario"),
+            ("ingreso_secundario", "Ing. Secundario"),
+            ("cuenta_financiera", "Cta. Financiera"),
+            ("inversion_directa", "Inv. Directa"),
+            ("inversion_cartera", "Inv. Cartera"),
+            ("var_reservas", "Reservas"),
+            ("errores_omisiones", "Errores y Om."),
+        ]
+        tbl_bp = df_bp.tail(8).iloc[::-1].copy()
+        out_bp = pd.DataFrame()
+        for col_k, nom_k in cols_tbl_bp:
+            if col_k in tbl_bp.columns:
+                if col_k == "trimestre":
+                    out_bp[nom_k] = tbl_bp[col_k]
+                else:
+                    out_bp[nom_k] = tbl_bp[col_k].apply(lambda v: fmt_ar(v, 0) if pd.notna(v) else "—")
+        st.dataframe(out_bp, use_container_width=True, hide_index=True)
+
+    # --- 2. Posición de Inversión Internacional (PII) ---
+    if not df_pii.empty:
+        st.markdown("---")
+        df_pii["trimestre"] = df_pii["fecha"].apply(fmt_trim_es)
+        pii_f = df_pii[(df_pii["fecha"] >= f_ini) & (df_pii["fecha"] <= f_fin_limite)].copy()
+        if pii_f.empty:
+            pii_f = df_pii.tail(16).copy()
+
+        u_pii = pii_f.iloc[-1]
+        st.subheader(f"2. Posición de Inversión Internacional Neta (PII — {u_pii['trimestre']})")
+        pi1, pi2, pi3, pi4 = st.columns(4)
+        pi1.metric(
+            "PII Neta Total (Acreedora + / Deudora −)",
+            f"USD {fmt_ar(u_pii['pii_neta'], 0)} M"
+        )
+        pi2.metric("Gobierno General (PII Neta)", f"USD {fmt_ar(u_pii.get('gobierno_gral'), 0)} M")
+        pi3.metric("Banco Central — BCRA (PII Neta)", f"USD {fmt_ar(u_pii.get('bcra'), 0)} M")
+        pi4.metric("Sector Privado / Otros Sectores", f"USD {fmt_ar(u_pii.get('otros_sectores'), 0)} M")
+
+        col_pi1, col_pi2 = st.columns(2)
+        with col_pi1:
+            fig_pn = go.Figure(go.Scatter(
+                x=pii_f["trimestre"], y=pii_f["pii_neta"] / 1000.0,
+                name="PII Neta (Miles de Mill. USD)", mode="lines+markers",
+                line=dict(color=MARINO, width=2.7), fill="tozeroy", fillcolor="rgba(29,53,87,0.09)"
+            ))
+            fig_pn.add_hline(y=0, line_color=GRIS, line_width=1)
+            fig_pn = estilizar_fig(fig_pn, titulo_y="Miles de millones de USD", es_fecha=False, zoom_y=True, dec_hover=1, fuente="INDEC (Cuentas Internacionales)")
+            fig_pn.update_layout(title="Posición de Inversión Internacional Neta Total (Miles de Mill. USD)")
+            fig_pn.update_xaxes(tickangle=-35)
+            st.plotly_chart(fig_pn, use_container_width=True)
+
+        with col_pi2:
+            fig_ps = go.Figure()
+            for col_s, nom_s, col_c in [
+                ("otros_sectores", "Sector Privado / Otros Sectores", VERDE),
+                ("bcra", "Banco Central (BCRA)", AZUL),
+                ("gobierno_gral", "Gobierno General", TERRACOTA),
+            ]:
+                if col_s in pii_f.columns and pii_f[col_s].notna().any():
+                    fig_ps.add_trace(go.Bar(x=pii_f["trimestre"], y=pii_f[col_s] / 1000.0, name=nom_s, marker_color=col_c))
+            fig_ps.add_hline(y=0, line_color=GRIS, line_width=1)
+            fig_ps = estilizar_fig(fig_ps, titulo_y="Miles de millones de USD", es_fecha=False, dec_hover=1, fuente="INDEC (Cuentas Internacionales)")
+            fig_ps.update_layout(barmode="relative", title="PII Neta por Sector Institucional (Miles de Mill. USD)")
+            fig_ps.update_xaxes(tickangle=-35)
+            st.plotly_chart(fig_ps, use_container_width=True)
+
+    with st.expander("¿Cuál es la diferencia entre Balanza Comercial (ICA), Cuenta Corriente, Balanza de Pagos y PII?"):
+        st.markdown(
+            "- **Balanza Comercial (ICA):** Mide solo el intercambio físico de **bienes** (Exportaciones FOB menos Importaciones CIF, publicación mensual).\n"
+            "- **Cuenta Corriente:** Suma el saldo de **Bienes** + **Servicios** (turismo, fletes, software/SBC) + **Ingreso Primario** (intereses de deuda y giro de utilidades/dividendos) + **Ingreso Secundario** (remesas y transferencias).\n"
+            "- **Cuenta Financiera:** Registra los flujos de financiamiento e inversión (inversión directa, inversión de cartera, préstamos/depósitos y variación de reservas internacionales del BCRA).\n"
+            "- **Posición de Inversión Internacional (PII):** Es la foto de **stocks** al cierre de cada trimestre: activos externos de residentes argentinos menos pasivos externos (deuda e inversiones extranjeras en el país)."
+        )

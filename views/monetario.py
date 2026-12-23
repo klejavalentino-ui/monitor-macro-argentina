@@ -579,7 +579,7 @@ with tab_cred:
                 st.metric(
                     f"Préstamos en Pesos ({fmt_mes_es(u_ca['fecha'])})",
                     f"${fmt_ar(u_ca['real_b'], 2)} B (reales)",
-                    delta=f"Var. real i.a.: {fmt_ar(u_ca['var_ia'], 1)}%" if pd.notna(u_ca["var_ia"]) else None
+                    delta=f"{fmt_ar(u_ca['var_ia'], 1)}% i.a. real" if pd.notna(u_ca["var_ia"]) else None
                 )
                 fig_ca = go.Figure(go.Scatter(x=ca_f["fecha"], y=ca_f["real_b"], name="Crédito en $ (real)", mode="lines+markers", line=dict(color=AZUL, width=2.5)))
                 fig_ca = estilizar_fig(fig_ca, titulo_y="Billones de $ constantes", zoom_y=True, dec_hover=2, fuente="BCRA e INDEC")
@@ -597,7 +597,7 @@ with tab_cred:
                 st.metric(
                     f"Préstamos en Dólares ({fmt_mes_es(u_cu['fecha'])})",
                     f"USD {fmt_ar(u_cu['valor'], 0)} M",
-                    delta=f"Var. i.a.: {fmt_ar(u_cu['var_ia'], 1)}%" if pd.notna(u_cu["var_ia"]) else None
+                    delta=f"{fmt_ar(u_cu['var_ia'], 1)}% i.a." if pd.notna(u_cu["var_ia"]) else None
                 )
                 fig_cu = go.Figure(go.Scatter(x=cu_f["fecha"], y=cu_f["valor"], name="Crédito en USD", mode="lines+markers", line=dict(color=VERDE, width=2.5)))
                 fig_cu = estilizar_fig(fig_cu, titulo_y="Millones de USD", zoom_y=True, dec_hover=0, fuente="BCRA")

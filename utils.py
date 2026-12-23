@@ -1135,14 +1135,40 @@ def cargar_balanza_pagos():
         "ingreso_secundario": "160.2_CTA_CORIOS_0_T_37",
         "cuenta_capital": "160.2_TL_CUENTAL_0_T_20",
         "cuenta_financiera": "160.2_TL_CUENERA_0_T_23",
+        "inversion_directa": "160.2_CTA_FINCTA_0_T_41",
+        "inversion_cartera": "160.2_CTA_FINERA_0_T_41",
         "var_reservas": "160.2_AVOS_RERVA_0_T_15",
+        "errores_omisiones": "160.2_ERES_OMTOS_0_T_23",
     }
     try:
         df = cargar_datos_gob(",".join(series_map.values()), start_date="2018-01-01", limit=1000)
         df.columns = ["fecha"] + list(series_map.keys())
         df = df.dropna(subset=["cuenta_corriente"]).sort_values("fecha").reset_index(drop=True)
         df["cc_4t"] = df["cuenta_corriente"].rolling(4).sum()
+        df["otra_inversion"] = (
+            df["cuenta_financiera"]
+            - df["inversion_directa"].fillna(0.0)
+            - df["inversion_cartera"].fillna(0.0)
+            - df["var_reservas"].fillna(0.0)
+        )
         return df
+    except Exception:
+        return pd.DataFrame()
+
+@st.cache_data(ttl=TTL_TRIMESTRAL, show_spinner=False)
+def cargar_pii_trimestral():
+    """Posición de Inversión Internacional (PII) neta trimestral del INDEC (Millones de USD, dataset 144.4)."""
+    series_map = {
+        "pii_neta": "144.4_PCIONETA_0_T_37",
+        "gobierno_gral": "144.4_GERNOGRAL_0_T_22",
+        "bcra": "144.4_BOCENTRAL_0_T_19",
+        "soc_deposito": "144.4_SEDADESTOS_0_T_31",
+        "otros_sectores": "144.4_OSSECTRES_0_T_14",
+    }
+    try:
+        df = cargar_datos_gob(",".join(series_map.values()), start_date="2018-01-01", limit=1000)
+        df.columns = ["fecha"] + list(series_map.keys())
+        return df.dropna(subset=["pii_neta"]).sort_values("fecha").reset_index(drop=True)
     except Exception:
         return pd.DataFrame()
 
@@ -1578,5 +1604,161 @@ def cargar_salarios_indec_ripte():
     except Exception:
         pass
     return df_sal, df_rip
+
+@st.cache_data(ttl=TTL_TRIMESTRAL, show_spinner=False)
+def cargar_pobreza_indigencia_indec():
+    """Incidencia semestral de la Pobreza e Indigencia en 31 aglomerados urbanos (INDEC — EPH, Cuadro 1)."""
+    anios_s = [str(y)[2:] for y in [HOY.year + 1, HOY.year, HOY.year - 1]]
+    urls = []
+    for yy in anios_s:
+        for mm in ["09", "03"]:
+            urls.append(f"https://www.indec.gob.ar/ftp/cuadros/sociedad/cuadros_informe_pobreza_{mm}_{yy}.xls")
+    for u_fijo in [
+        "https://www.indec.gob.ar/ftp/cuadros/sociedad/cuadros_informe_pobreza_09_26.xls",
+        "https://www.indec.gob.ar/ftp/cuadros/sociedad/cuadros_informe_pobreza_03_26.xls",
+    ]:
+        if u_fijo not in urls:
+            urls.append(u_fijo)
+
+    for u in urls:
+        try:
+            r = SESSION.get(u, verify=False, timeout=20)
+            if r.status_code != 200 or len(r.content) < 20000:
+                continue
+            raw = pd.read_excel(io.BytesIO(r.content), sheet_name="Cuadro 1", header=None)
+            # Buscar fila de encabezados de semestres
+            r_hdr = None
+            for i in range(min(10, len(raw))):
+                txt_row = " ".join(norm(raw.iloc[i, j]) for j in range(min(6, raw.shape[1])) if pd.notna(raw.iloc[i, j]))
+                if "semestre" in txt_row:
+                    r_hdr = i
+                    break
+            if r_hdr is None:
+                continue
+
+            # Buscar filas de Pobreza (Hogares/Personas) e Indigencia (Hogares/Personas)
+            sec = None
+            idx_map = {}
+            for i in range(r_hdr + 1, min(r_hdr + 18, len(raw))):
+                lbl = norm(raw.iloc[i, 0]) if pd.notna(raw.iloc[i, 0]) else ""
+                if "pobreza" in lbl:
+                    sec = "pobreza"
+                elif "indigencia" in lbl:
+                    sec = "indigencia"
+                elif lbl == "hogares" and sec:
+                    idx_map[f"{sec}_hogares"] = i
+                elif lbl == "personas" and sec:
+                    idx_map[f"{sec}_personas"] = i
+
+            if len(idx_map) < 4:
+                continue
+
+            filas = []
+            for j in range(1, raw.shape[1]):
+                s_col = str(raw.iloc[r_hdr, j]).strip() if pd.notna(raw.iloc[r_hdr, j]) else ""
+                m = re.search(r"([12])\D*semestre\D*(20\d{2})", norm(s_col))
+                if not m:
+                    continue
+                sem, yr = int(m.group(1)), int(m.group(2))
+                dt = pd.Timestamp(yr, 1 if sem == 1 else 7, 1)
+                item = {"fecha": dt, "semestre": f"{sem}S {yr}"}
+                for k, r_i in idx_map.items():
+                    item[k] = a_num_smart(pd.Series([raw.iloc[r_i, j]])).iloc[0]
+                if pd.notna(item.get("pobreza_personas")):
+                    filas.append(item)
+            if filas:
+                return pd.DataFrame(filas).drop_duplicates("fecha").sort_values("fecha").reset_index(drop=True)
+        except Exception:
+            continue
+    return pd.DataFrame()
+
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_salarios_oede():
+    """Salario promedio, mediana y salarios promedio por sector de actividad del sector privado registrado (OEDE / SIPA)."""
+    url_pag = "https://www.argentina.gob.ar/trabajo/estadisticas/oede-estadisticas-nacionales"
+    urls_xls = []
+    try:
+        rp = SESSION.get(url_pag, verify=False, timeout=15)
+        if rp.status_code == 200:
+            soup = BeautifulSoup(rp.text, "html.parser")
+            for a in soup.find_all("a", href=True):
+                h = a["href"].strip().replace("blank:#", "")
+                if "nacional_serie_remuneraciones_mensual" in h.lower() and ".xls" in h.lower():
+                    urls_xls.append(urljoin("https://www.argentina.gob.ar", h))
+    except Exception:
+        pass
+    urls_xls.append("https://www.argentina.gob.ar/sites/default/files/nacional_serie_remuneraciones_mensual_12.xlsx")
+
+    ciiu_map = {
+        "A": "Agricultura y ganadería",
+        "B": "Pesca",
+        "C": "Minería, petróleo y gas",
+        "D": "Industria manufacturera",
+        "E": "Electricidad, gas y agua",
+        "F": "Construcción",
+        "G": "Comercio y reparaciones",
+        "H": "Hoteles y restaurantes",
+        "I": "Transporte y comunicaciones",
+        "J": "Intermediación financiera",
+        "K": "Servicios empresariales e inmob.",
+        "M": "Enseñanza privada",
+        "N": "Salud y servicios sociales",
+        "O": "Servicios comunitarios y pers.",
+        "Total": "Promedio Total Privado",
+    }
+
+    for u in list(dict.fromkeys(urls_xls)):
+        try:
+            rx = SESSION.get(u, verify=False, timeout=25)
+            if rx.status_code != 200 or len(rx.content) < 50000:
+                continue
+            bio = io.BytesIO(rx.content)
+            xls = pd.ExcelFile(bio)
+
+            # C 1: Remuneración promedio
+            df_prom = pd.DataFrame()
+            if "C 1" in xls.sheet_names:
+                c1 = pd.read_excel(xls, sheet_name="C 1", header=None)
+                c1["fecha"] = pd.to_datetime(c1.iloc[:, 0], errors="coerce")
+                c1 = c1.dropna(subset=["fecha"])
+                df_prom = pd.DataFrame({
+                    "fecha": c1["fecha"],
+                    "promedio_total": pd.to_numeric(c1.iloc[:, 2], errors="coerce"),
+                    "promedio_normal": pd.to_numeric(c1.iloc[:, 5], errors="coerce"),
+                }).dropna(subset=["promedio_total"]).sort_values("fecha").reset_index(drop=True)
+
+            # C 2: Mediana
+            if "C 2" in xls.sheet_names and not df_prom.empty:
+                c2 = pd.read_excel(xls, sheet_name="C 2", header=None)
+                c2["fecha"] = pd.to_datetime(c2.iloc[:, 0], errors="coerce")
+                c2 = c2.dropna(subset=["fecha"])
+                df_med = pd.DataFrame({
+                    "fecha": c2["fecha"],
+                    "mediana_total": pd.to_numeric(c2.iloc[:, 2], errors="coerce"),
+                    "mediana_normal": pd.to_numeric(c2.iloc[:, 5], errors="coerce"),
+                }).dropna(subset=["mediana_total"])
+                df_prom = pd.merge(df_prom, df_med, on="fecha", how="left")
+
+            # C 5.2: Remuneración promedio normal y permanente (sin aguinaldo) por rama CIIU
+            df_sec = pd.DataFrame()
+            sh_sec = "C 5.2" if "C 5.2" in xls.sheet_names else ("C 5.1" if "C 5.1" in xls.sheet_names else None)
+            if sh_sec:
+                c5 = pd.read_excel(xls, sheet_name=sh_sec, header=None)
+                hdr = [str(x).strip() if pd.notna(x) else "" for x in c5.iloc[4].tolist()]
+                c5_dat = c5.iloc[5:].copy()
+                c5_dat["fecha"] = pd.to_datetime(c5_dat.iloc[:, 0], errors="coerce")
+                c5_dat = c5_dat.dropna(subset=["fecha"])
+                out_s = {"fecha": c5_dat["fecha"].values}
+                for j, code in enumerate(hdr):
+                    if code in ciiu_map and j < c5_dat.shape[1]:
+                        out_s[ciiu_map[code]] = pd.to_numeric(c5_dat.iloc[:, j], errors="coerce").values
+                df_sec = pd.DataFrame(out_s).dropna(subset=["fecha"]).sort_values("fecha").reset_index(drop=True)
+
+            if not df_prom.empty or not df_sec.empty:
+                return {"resumen": df_prom, "sectores": df_sec}
+        except Exception:
+            continue
+    return {"resumen": pd.DataFrame(), "sectores": pd.DataFrame()}
+
 
 

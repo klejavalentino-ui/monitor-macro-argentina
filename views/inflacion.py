@@ -9,21 +9,23 @@ from utils import (
     AZUL, MARINO, TERRACOTA, OCRE, VERDE, GRIS, BORDO, CELESTE, TEAL_OSCURO,
     norm, fmt_ar, fmt_mes_es, obtener_rango_fechas, estilizar_fig,
     cargar_ipc_general, cargar_ipc_indec_todas_regiones,
-    cargar_ipc_categorias, cargar_sipm_completo, cargar_canasta_basica_indec
+    cargar_ipc_categorias, cargar_sipm_completo, cargar_canasta_basica_indec,
+    cargar_pobreza_indigencia_indec
 )
 
 st.header("Inflación y Precios")
-st.caption("Elaboración: Valentino Kleja  ·  Fuente oficial: INDEC (IPC Nacional y Regional, Canastas CBA/CBT y SIPM)")
+st.caption("Elaboración: Valentino Kleja  ·  Fuente oficial: INDEC (IPC Nacional y Regional, Canastas CBA/CBT, Pobreza EPH y SIPM)")
 
 f_ini, f_fin_limite = obtener_rango_fechas()
 
-with ThreadPoolExecutor(max_workers=4) as _ex:
+with ThreadPoolExecutor(max_workers=5) as _ex:
     _fut_ipc = _ex.submit(cargar_ipc_general)
     _fut_cat = _ex.submit(cargar_ipc_categorias)
     _fut_sipm = _ex.submit(cargar_sipm_completo)
     _fut_cb = _ex.submit(cargar_canasta_basica_indec)
+    _fut_pob = _ex.submit(cargar_pobreza_indigencia_indec)
     df_ipc_ng, df_ipc_raw = _fut_ipc.result()
-    for _f in (_fut_cat, _fut_sipm, _fut_cb):
+    for _f in (_fut_cat, _fut_sipm, _fut_cb, _fut_pob):
         try:
             _f.result()
         except Exception:
@@ -57,7 +59,7 @@ tab_gen, tab_div, tab_reg, tab_cb, tab_may = st.tabs([
     "IPC General y Categorías",
     "Divisiones y Ponderadores",
     "Inflación por Regiones",
-    "Canasta Básica (CBA y CBT)",
+    "Canasta Básica, Pobreza e Indigencia",
     "Precios Mayoristas (SIPM)"
 ])
 
@@ -492,5 +494,77 @@ with tab_cb:
                     "- **Canasta Básica Total (CBT — Línea de Pobreza):** Amplía la CBA sumando bienes y servicios no alimentarios (vestimenta, transporte, salud, educación, vivienda) mediante la **Inversa del Coeficiente de Engel**. Marca el umbral de **pobreza**.\n"
                     "- **Hogar Tipo 2 (4 integrantes):** Compuesto por un varón de 35 años, una mujer de 31 años, un hijo de 6 años y una hija de 8 años, equivalente a **3,09 adultos equivalentes**."
                 )
+
+        # --- Bloque de Pobreza e Indigencia (EPH Semestral — INDEC) ---
+        df_pob = cargar_pobreza_indigencia_indec()
+        if not df_pob.empty:
+            st.markdown("---")
+            st.subheader("Incidencia de la Pobreza y la Indigencia (EPH — INDEC, 31 Aglomerados Urbanos)")
+            pob_f = df_pob[(df_pob["fecha"] >= f_ini) & (df_pob["fecha"] <= f_fin_limite)].copy()
+            if len(pob_f) < 2:
+                pob_f = df_pob.tail(10).copy()
+
+            u_p = pob_f.iloc[-1]
+            prev_p = pob_f.iloc[-2] if len(pob_f) >= 2 else None
+            p1, p2, p3, p4 = st.columns(4)
+            p1.metric(
+                f"Pobreza — Personas ({u_p['semestre']})",
+                f"{fmt_ar(u_p['pobreza_personas'], 1)}%",
+                delta=f"{fmt_ar(u_p['pobreza_personas'] - prev_p['pobreza_personas'], 1)} p.p. vs. {prev_p['semestre']}" if prev_p is not None else None,
+                delta_color="inverse"
+            )
+            p2.metric(
+                "Pobreza — Hogares",
+                f"{fmt_ar(u_p['pobreza_hogares'], 1)}%",
+                delta=f"{fmt_ar(u_p['pobreza_hogares'] - prev_p['pobreza_hogares'], 1)} p.p." if prev_p is not None else None,
+                delta_color="inverse"
+            )
+            p3.metric(
+                "Indigencia — Personas",
+                f"{fmt_ar(u_p['indigencia_personas'], 1)}%",
+                delta=f"{fmt_ar(u_p['indigencia_personas'] - prev_p['indigencia_personas'], 1)} p.p." if prev_p is not None else None,
+                delta_color="inverse"
+            )
+            p4.metric(
+                "Indigencia — Hogares",
+                f"{fmt_ar(u_p['indigencia_hogares'], 1)}%",
+                delta=f"{fmt_ar(u_p['indigencia_hogares'] - prev_p['indigencia_hogares'], 1)} p.p." if prev_p is not None else None,
+                delta_color="inverse"
+            )
+
+            col_p1, col_p2 = st.columns(2)
+            with col_p1:
+                fig_pp = go.Figure()
+                fig_pp.add_trace(go.Bar(
+                    x=pob_f["semestre"], y=pob_f["pobreza_personas"], name="Pobreza — Personas (%)",
+                    marker_color=TERRACOTA, text=pob_f["pobreza_personas"].apply(lambda v: f"{fmt_ar(v, 1)}%"),
+                    textposition="outside"
+                ))
+                fig_pp.add_trace(go.Bar(
+                    x=pob_f["semestre"], y=pob_f["pobreza_hogares"], name="Pobreza — Hogares (%)",
+                    marker_color=OCRE, text=pob_f["pobreza_hogares"].apply(lambda v: f"{fmt_ar(v, 1)}%"),
+                    textposition="outside"
+                ))
+                fig_pp = estilizar_fig(fig_pp, titulo_y="% de la población / hogares", es_fecha=False, dec_hover=1, sufijo_y="%", fuente="INDEC (EPH — Semestral)")
+                fig_pp.update_layout(barmode="group", title="Tasa de Pobreza Semestral: Personas y Hogares (%)")
+                fig_pp.update_yaxes(range=[0, float(pob_f["pobreza_personas"].max()) * 1.18])
+                st.plotly_chart(fig_pp, use_container_width=True)
+
+            with col_p2:
+                fig_pi = go.Figure()
+                fig_pi.add_trace(go.Bar(
+                    x=pob_f["semestre"], y=pob_f["indigencia_personas"], name="Indigencia — Personas (%)",
+                    marker_color=BORDO, text=pob_f["indigencia_personas"].apply(lambda v: f"{fmt_ar(v, 1)}%"),
+                    textposition="outside"
+                ))
+                fig_pi.add_trace(go.Bar(
+                    x=pob_f["semestre"], y=pob_f["indigencia_hogares"], name="Indigencia — Hogares (%)",
+                    marker_color=MARINO, text=pob_f["indigencia_hogares"].apply(lambda v: f"{fmt_ar(v, 1)}%"),
+                    textposition="outside"
+                ))
+                fig_pi = estilizar_fig(fig_pi, titulo_y="% de la población / hogares", es_fecha=False, dec_hover=1, sufijo_y="%", fuente="INDEC (EPH — Semestral)")
+                fig_pi.update_layout(barmode="group", title="Tasa de Indigencia Semestral: Personas y Hogares (%)")
+                fig_pi.update_yaxes(range=[0, float(pob_f["indigencia_personas"].max()) * 1.22])
+                st.plotly_chart(fig_pi, use_container_width=True)
     except Exception:
         st.error("Ocurrió un inconveniente al cargar la Canasta Básica.")
