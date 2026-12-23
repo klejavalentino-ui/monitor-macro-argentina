@@ -1,5 +1,17 @@
+import importlib
+import os
+
 import streamlit as st
 import pandas as pd
+import utils
+
+# En Streamlit Cloud, un git push actualiza los archivos pero no reinicia el proceso Python,
+# por lo que sys.modules["utils"] puede quedar con una versión anterior en memoria.
+# Recargamos utils automáticamente una única vez cada vez que utils.py cambia en disco.
+_utils_mtime = os.path.getmtime(utils.__file__)
+if getattr(utils, "_LOADED_MTIME", None) != _utils_mtime or not hasattr(utils, "cargar_deuda_tesoro_mecon"):
+    utils = importlib.reload(utils)
+    utils._LOADED_MTIME = _utils_mtime
 
 from utils import HOY, fmt_mes_es
 
