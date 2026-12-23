@@ -3,17 +3,31 @@ import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 
+from concurrent.futures import ThreadPoolExecutor
+
 from utils import (
-    AZUL, MARINO, TERRACOTA, OCRE, VERDE, GRIS, BORDO, CELESTE,
+    AZUL, MARINO, TERRACOTA, OCRE, VERDE, GRIS, BORDO, CELESTE, TEAL_OSCURO,
     norm, fmt_ar, fmt_mes_es, obtener_rango_fechas, estilizar_fig,
-    cargar_ipc_general, cargar_ipc_categorias, cargar_sipm_completo
+    cargar_ipc_general, cargar_ipc_indec_todas_regiones,
+    cargar_ipc_categorias, cargar_sipm_completo, cargar_canasta_basica_indec
 )
 
 st.header("Inflación y Precios")
-st.caption("Elaboración: Valentino Kleja  ·  Fuente oficial: INDEC (IPC Nacional y SIPM)")
+st.caption("Elaboración: Valentino Kleja  ·  Fuente oficial: INDEC (IPC Nacional y Regional, Canastas CBA/CBT y SIPM)")
 
 f_ini, f_fin_limite = obtener_rango_fechas()
-df_ipc_ng, df_ipc_raw = cargar_ipc_general()
+
+with ThreadPoolExecutor(max_workers=4) as _ex:
+    _fut_ipc = _ex.submit(cargar_ipc_general)
+    _fut_cat = _ex.submit(cargar_ipc_categorias)
+    _fut_sipm = _ex.submit(cargar_sipm_completo)
+    _fut_cb = _ex.submit(cargar_canasta_basica_indec)
+    df_ipc_ng, df_ipc_raw = _fut_ipc.result()
+    for _f in (_fut_cat, _fut_sipm, _fut_cb):
+        try:
+            _f.result()
+        except Exception:
+            pass
 
 PONDERACIONES_IPC_NACIONAL = {
     "alimentos y bebidas no alcoholicas": 26.9,
@@ -39,9 +53,11 @@ def obtener_ponderacion(nombre_div):
             return peso
     return np.nan
 
-tab_gen, tab_div, tab_may = st.tabs([
+tab_gen, tab_div, tab_reg, tab_cb, tab_may = st.tabs([
     "IPC General y Categorías",
     "Divisiones y Ponderadores",
+    "Inflación por Regiones",
+    "Canasta Básica (CBA y CBT)",
     "Precios Mayoristas (SIPM)"
 ])
 
@@ -155,7 +171,7 @@ with tab_div:
                     )
                 fig_div.update_layout(title=f"{metrica_div} por División — {fmt_mes_es(pd.Timestamp(mes_sel_div))}")
                 estilizar_fig(fig_div, titulo_x=metrica_div, horizontal=True, dec_hover=1, sufijo_y="%", altura=520, fuente="INDEC (IPC Divisiones)")
-                fig_div.update_layout(margin=dict(t=90, b=66, l=50, r=35))
+                fig_div.update_layout(margin=dict(t=90, b=94, l=50, r=35))
                 st.plotly_chart(fig_div, use_container_width=True)
 
                 st.markdown("---")
@@ -305,3 +321,176 @@ with tab_may:
                 )
     except Exception:
         st.error("Ocurrió un inconveniente al cargar Precios Mayoristas (SIPM).")
+
+# ==================== SUBSECCIÓN 4: INFLACIÓN POR REGIONES ====================
+with tab_reg:
+    try:
+        df_all_reg = cargar_ipc_indec_todas_regiones()
+        df_ng_reg = df_all_reg[(df_all_reg["desc_norm"] == "nivel general") & (df_all_reg["reg_norm"] != "nacional")].copy()
+        if df_ng_reg.empty:
+            st.info("No se encontraron aperturas regionales del IPC en esta consulta.")
+        else:
+            reg_f = df_ng_reg[(df_ng_reg["fecha"] >= f_ini) & (df_ng_reg["fecha"] <= f_fin_limite)].dropna(subset=["var_mensual"]).copy()
+            if reg_f.empty:
+                reg_f = df_ng_reg.dropna(subset=["var_mensual"]).tail(72).copy()
+
+            meses_reg = sorted(reg_f["fecha"].dropna().unique())
+            cr1, cr2 = st.columns([1.2, 1.0])
+            mes_sel_reg = cr1.selectbox("Mes de comparación regional:", options=meses_reg[::-1], format_func=fmt_mes_es, key="ipc_mes_reg")
+            met_reg = cr2.radio("Métrica regional:", ["Variación mensual (%)", "Variación interanual (%)"], horizontal=True, key="ipc_met_reg")
+            col_mr = "var_mensual" if "mensual" in met_reg else "var_interanual"
+
+            sub_rm = reg_f[reg_f["fecha"] == mes_sel_reg].drop_duplicates("region").dropna(subset=[col_mr]).sort_values(col_mr).copy()
+            nac_row = df_ipc_ng[df_ipc_ng["fecha"] == mes_sel_reg]
+            nac_val = float(nac_row[col_mr].iloc[0]) if not nac_row.empty and pd.notna(nac_row[col_mr].iloc[0]) else None
+
+            if not sub_rm.empty:
+                r_max = sub_rm.iloc[-1]
+                r_min = sub_rm.iloc[0]
+                kr1, kr2, kr3, kr4 = st.columns(4)
+                kr1.metric("Período", fmt_mes_es(pd.Timestamp(mes_sel_reg)))
+                kr2.metric("Total Nacional", f"{fmt_ar(nac_val, 1)}%" if nac_val is not None else "—")
+                kr3.metric(f"Mayor suba ({r_max['region']})", f"{fmt_ar(r_max[col_mr], 1)}%")
+                kr4.metric(f"Menor suba ({r_min['region']})", f"{fmt_ar(r_min[col_mr], 1)}%")
+
+                col_rg1, col_rg2 = st.columns([1.15, 1.35])
+                with col_rg1:
+                    etq_r = sub_rm[col_mr].apply(lambda v: f"{fmt_ar(v, 1)}%")
+                    fig_rb = go.Figure(go.Bar(
+                        x=sub_rm[col_mr], y=sub_rm["region"], orientation="h", name="",
+                        marker_color=[TERRACOTA if (nac_val is not None and v > nac_val) else AZUL for v in sub_rm[col_mr]],
+                        text=etq_r, textposition="outside", cliponaxis=False,
+                        hovertemplate="<b>%{y}</b>: %{x:.1f}%<extra></extra>"
+                    ))
+                    if nac_val is not None:
+                        fig_rb.add_vline(x=nac_val, line_dash="dash", line_color=MARINO, line_width=2)
+                    vmax_r = float(sub_rm[col_mr].max())
+                    vmin_r = min(0.0, float(sub_rm[col_mr].min()))
+                    fig_rb = estilizar_fig(fig_rb, titulo_x=met_reg, es_fecha=False, horizontal=True, dec_hover=1, sufijo_y="%", altura=430, fuente="INDEC (IPC Regiones)")
+                    fig_rb.update_layout(title=f"IPC por Región — {fmt_mes_es(pd.Timestamp(mes_sel_reg))}", showlegend=False)
+                    fig_rb.update_xaxes(range=[vmin_r, vmax_r * 1.28 if vmax_r > 0 else 5])
+                    st.plotly_chart(fig_rb, use_container_width=True)
+
+                with col_rg2:
+                    regs_disp = sorted(reg_f["region"].unique().tolist())
+                    sel_regs = st.multiselect(
+                        "Regiones a comparar en la serie:",
+                        options=regs_disp,
+                        default=[r for r in ["GBA", "Pampeana", "Patagonia"] if r in regs_disp] or regs_disp[:3],
+                        key="ipc_sel_regs"
+                    )
+                    pal_reg = {"GBA": AZUL, "Pampeana": VERDE, "Patagonia": TERRACOTA, "Cuyo": OCRE, "Noroeste": BORDO, "Noreste": CELESTE}
+                    fig_rl = go.Figure()
+                    for rg in sel_regs:
+                        sr = reg_f[reg_f["region"] == rg].sort_values("fecha")
+                        fig_rl.add_trace(go.Scatter(x=sr["fecha"], y=sr[col_mr], name=rg, mode="lines+markers", line=dict(color=pal_reg.get(rg, AZUL), width=2.2)))
+                    nac_s = df_ipc_ng[(df_ipc_ng["fecha"] >= f_ini) & (df_ipc_ng["fecha"] <= f_fin_limite)].dropna(subset=[col_mr])
+                    if not nac_s.empty:
+                        fig_rl.add_trace(go.Scatter(x=nac_s["fecha"], y=nac_s[col_mr], name="Total Nacional", mode="lines", line=dict(color=MARINO, width=2.6, dash="dot")))
+                    fig_rl = estilizar_fig(fig_rl, titulo_y=met_reg, dec_hover=1, sufijo_y="%", altura=430, fuente="INDEC (IPC Regiones)")
+                    fig_rl.update_layout(title=f"Evolución Regional — {met_reg}")
+                    st.plotly_chart(fig_rl, use_container_width=True)
+
+                # Tabla resumen regional con la división que más subió en cada región
+                st.markdown("---")
+                st.subheader(f"Resumen Regional y Rubro de Mayor Alza — {fmt_mes_es(pd.Timestamp(mes_sel_reg))}")
+                excluir_d = {"nivel general", "estacional", "estacionales", "nucleo", "ipc nucleo", "regulados", "bienes", "servicios"}
+                div_mes = df_all_reg[(df_all_reg["fecha"] == mes_sel_reg) & (~df_all_reg["desc_norm"].isin(excluir_d))].dropna(subset=["var_mensual"])
+                pesos_reg = {"gba": "44,7%", "pampeana": "34,2%", "noroeste": "6,9%", "cuyo": "5,2%", "patagonia": "4,6%", "noreste": "4,5%"}
+                filas_rg = []
+                for _, row_r in sub_rm.iloc[::-1].iterrows():
+                    rn = row_r["reg_norm"]
+                    sub_d = div_mes[div_mes["reg_norm"] == rn].sort_values("var_mensual", ascending=False)
+                    top_rub = f"{sub_d.iloc[0]['descripcion']} ({fmt_ar(sub_d.iloc[0]['var_mensual'], 1)}%)" if not sub_d.empty else "—"
+                    filas_rg.append({
+                        "Región": row_r["region"],
+                        "Peso en IPC Nacional": pesos_reg.get(rn, "—"),
+                        "Mensual (%)": f"{fmt_ar(row_r['var_mensual'], 1)}%",
+                        "Interanual (%)": f"{fmt_ar(row_r['var_interanual'], 1)}%",
+                        "División con mayor suba en el mes": top_rub,
+                    })
+                st.dataframe(pd.DataFrame(filas_rg), use_container_width=True, hide_index=True)
+    except Exception:
+        st.error("Ocurrió un inconveniente al cargar la inflación por regiones.")
+
+# ==================== SUBSECCIÓN 5: CANASTA BÁSICA (CBA Y CBT) ====================
+with tab_cb:
+    try:
+        df_cb = cargar_canasta_basica_indec()
+        if df_cb.empty:
+            st.info("Los datos de Canasta Básica Alimentaria y Total (INDEC) no respondieron en esta consulta.")
+        else:
+            tipo_hogar = st.radio(
+                "Referencia de valuación de las canastas:",
+                ["Hogar Tipo 2 (Familia de 4 integrantes = 3,09 adultos eq.)", "Adulto Equivalente (1 persona de referencia)"],
+                horizontal=True,
+                key="cb_tipo_hogar"
+            )
+            col_cba_val = "linea_indigencia" if "Hogar" in tipo_hogar else "canasta_basica_alimentaria"
+            col_cbt_val = "linea_pobreza" if "Hogar" in tipo_hogar else "canasta_basica_total"
+            etq_hogar = "Hogar 4 integrantes" if "Hogar" in tipo_hogar else "Adulto equivalente"
+
+            cb_f = df_cb[(df_cb["fecha"] >= f_ini) & (df_cb["fecha"] <= f_fin_limite)].copy()
+            if cb_f.empty:
+                cb_f = df_cb.tail(24).copy()
+
+            ult_cb = cb_f.iloc[-1]
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Último dato oficial", fmt_mes_es(ult_cb["fecha"]))
+            k2.metric(
+                f"CBA — Línea de Indigencia ({etq_hogar})",
+                f"${fmt_ar(ult_cb[col_cba_val], 0)}",
+                delta=f"{fmt_ar(ult_cb['cba_m'], 1)}% m/m  |  {fmt_ar(ult_cb['cba_ia'], 1)}% i.a.",
+                delta_color="off"
+            )
+            k3.metric(
+                f"CBT — Línea de Pobreza ({etq_hogar})",
+                f"${fmt_ar(ult_cb[col_cbt_val], 0)}",
+                delta=f"{fmt_ar(ult_cb['cbt_m'], 1)}% m/m  |  {fmt_ar(ult_cb['cbt_ia'], 1)}% i.a.",
+                delta_color="off"
+            )
+            engel_v = ult_cb.get("inversa_coeficiente_engel")
+            k4.metric("Inversa Coef. de Engel (CBT / CBA)", f"{fmt_ar(engel_v, 2)}x" if pd.notna(engel_v) else "—")
+
+            col_cb1, col_cb2 = st.columns(2)
+            with col_cb1:
+                modo_var_cb = st.radio("Comparar contra el IPC:", ["Variación mensual (%)", "Variación interanual (%)"], horizontal=True, key="cb_modo_var")
+                c_cba_v = "cba_m" if "mensual" in modo_var_cb else "cba_ia"
+                c_cbt_v = "cbt_m" if "mensual" in modo_var_cb else "cbt_ia"
+                c_ipc_v = "var_mensual" if "mensual" in modo_var_cb else "var_interanual"
+
+                fig_cbv = go.Figure()
+                fig_cbv.add_trace(go.Scatter(x=cb_f["fecha"], y=cb_f[c_cba_v], name="CBA — Indigencia (%)", mode="lines+markers", line=dict(color=OCRE, width=2.3)))
+                fig_cbv.add_trace(go.Scatter(x=cb_f["fecha"], y=cb_f[c_cbt_v], name="CBT — Pobreza (%)", mode="lines+markers", line=dict(color=TERRACOTA, width=2.4)))
+                if not df_ipc_ng.empty:
+                    ipc_sub = df_ipc_ng[(df_ipc_ng["fecha"] >= cb_f["fecha"].min()) & (df_ipc_ng["fecha"] <= cb_f["fecha"].max())]
+                    fig_cbv.add_trace(go.Scatter(x=ipc_sub["fecha"], y=ipc_sub[c_ipc_v], name="IPC Nivel General (%)", mode="lines", line=dict(color=MARINO, width=2.5, dash="dot")))
+                fig_cbv = estilizar_fig(fig_cbv, titulo_y=modo_var_cb, dec_hover=1, sufijo_y="%", fuente="INDEC (CBA/CBT e IPC)")
+                fig_cbv.update_layout(title=f"CBA y CBT vs. Inflación General — {modo_var_cb}")
+                st.plotly_chart(fig_cbv, use_container_width=True)
+
+            with col_cb2:
+                escala_mil = 1000.0
+                fig_cbm = go.Figure()
+                fig_cbm.add_trace(go.Scatter(
+                    x=cb_f["fecha"], y=cb_f[col_cbt_val] / escala_mil,
+                    name="CBT — Línea de Pobreza (Miles de $)", mode="lines+markers",
+                    line=dict(color=TERRACOTA, width=2.5), fill="tozeroy", fillcolor="rgba(200,90,50,0.09)"
+                ))
+                fig_cbm.add_trace(go.Scatter(
+                    x=cb_f["fecha"], y=cb_f[col_cba_val] / escala_mil,
+                    name="CBA — Línea de Indigencia (Miles de $)", mode="lines+markers",
+                    line=dict(color=VERDE, width=2.5), fill="tozeroy", fillcolor="rgba(42,157,143,0.12)"
+                ))
+                fig_cbm = estilizar_fig(fig_cbm, titulo_y="Miles de $", zoom_y=True, dec_hover=1, fuente="INDEC (Canasta Básica GBA)")
+                fig_cbm.update_layout(title=f"Valor Mensual de la CBA y CBT — {etq_hogar} (Miles de $)")
+                st.plotly_chart(fig_cbm, use_container_width=True)
+
+            with st.expander("¿Qué miden la Canasta Básica Alimentaria (CBA) y la Canasta Básica Total (CBT)?"):
+                st.markdown(
+                    "- **Canasta Básica Alimentaria (CBA — Línea de Indigencia):** Conjunto de alimentos y bebidas esenciales para cubrir los requerimientos kilocalóricos y proteicos mensuales. Si los ingresos de un hogar no alcanzan la CBA, se considera en situación de **indigencia**.\n"
+                    "- **Canasta Básica Total (CBT — Línea de Pobreza):** Amplía la CBA sumando bienes y servicios no alimentarios (vestimenta, transporte, salud, educación, vivienda) mediante la **Inversa del Coeficiente de Engel**. Marca el umbral de **pobreza**.\n"
+                    "- **Hogar Tipo 2 (4 integrantes):** Compuesto por un varón de 35 años, una mujer de 31 años, un hijo de 6 años y una hija de 8 años, equivalente a **3,09 adultos equivalentes**."
+                )
+    except Exception:
+        st.error("Ocurrió un inconveniente al cargar la Canasta Básica.")

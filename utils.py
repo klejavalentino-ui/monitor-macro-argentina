@@ -171,9 +171,10 @@ def estilizar_fig(
 ):
     """Estandarización visual global con marca de autoría de Valentino Kleja al pie de cada gráfico."""
     fmt_num = f",.{dec_hover}f"
+    t_margin, b_margin = 55, 94
     layout_upd = {
         "hovermode": "y unified" if horizontal else "x unified",
-        "margin": dict(t=55, b=66, l=50, r=25),
+        "margin": dict(t=t_margin, b=b_margin, l=50, r=25),
     }
     if altura:
         layout_upd["height"] = altura
@@ -277,8 +278,10 @@ def estilizar_fig(
 
     fig.update_layout(**layout_upd)
 
-    # Sello de autoría en el gráfico (queda visible al descargar PNG o hacer captura)
-    y_pie = -0.17 if horizontal else -0.22
+    # Sello de autoría posicionado a distancia fija en píxeles debajo del eje X (evita recortes en cualquier altura o rotación)
+    h_eff = altura or fig.layout.height or 450
+    plot_h = max(float(h_eff) - t_margin - b_margin, 180.0)
+    y_pie = -66.0 / plot_h
     fig.add_annotation(
         x=0, y=y_pie, xref="paper", yref="paper",
         text=f"Elaboración: Valentino Kleja  |  Fuente: {fuente}",
@@ -430,9 +433,10 @@ def _parsear_fecha_fila_indec(c0, c1, anio_actual):
 # 3. INFLACIÓN: IPC GENERAL, DIVISIONES, CATEGORÍAS Y SIPM (IPIM/IPIB/IPP)
 # ------------------------------------------------------------------
 @st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
-def cargar_ipc_indec_completo():
+def cargar_ipc_indec_todas_regiones():
+    """Descarga una única vez el CSV completo del IPC INDEC conservando Nacional y las 6 regiones."""
     url = "https://www.indec.gob.ar/ftp/cuadros/economia/serie_ipc_divisiones.csv"
-    r = requests.get(url, headers=HEADERS, verify=False, timeout=35)
+    r = SESSION.get(url, verify=False, timeout=35)
     r.raise_for_status()
     texto = r.content.decode("latin-1", errors="replace")
     sep = ";" if texto.splitlines()[0].count(";") >= 3 else ","
@@ -446,12 +450,16 @@ def cargar_ipc_indec_completo():
     col_vm = next((c for c in df.columns if "v_m" in c or "mensual" in c), None)
     col_via = next((c for c in df.columns if "v_i_a" in c or "interanual" in c), None)
 
-    if col_reg:
-        df = df[df[col_reg].apply(norm) == "nacional"].copy()
-
     df = df[df[col_desc].notna()].copy()
     df["descripcion"] = df[col_desc].astype(str).str.strip()
     df = df[~df["descripcion"].str.lower().isin(["", "nan", "none"])].copy()
+
+    if col_reg:
+        df["region"] = df[col_reg].astype(str).str.strip()
+        df["reg_norm"] = df["region"].apply(norm)
+    else:
+        df["region"] = "Nacional"
+        df["reg_norm"] = "nacional"
 
     per_str = df[col_per].astype(str).str.strip().str.replace(r"[^0-9]", "", regex=True)
     df["fecha"] = pd.to_datetime(per_str.str[:6] + "01", format="%Y%m%d", errors="coerce")
@@ -460,6 +468,37 @@ def cargar_ipc_indec_completo():
     df["var_mensual"] = a_num_smart(df[col_vm]) if col_vm else np.nan
     df["var_interanual"] = a_num_smart(df[col_via]) if col_via else np.nan
     return df.dropna(subset=["fecha"]).sort_values("fecha").reset_index(drop=True)
+
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_ipc_indec_completo():
+    df = cargar_ipc_indec_todas_regiones()
+    return df[df["reg_norm"] == "nacional"].reset_index(drop=True)
+
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_canasta_basica_indec():
+    """Canasta Básica Alimentaria (Indigencia) y Canasta Básica Total (Pobreza) — INDEC GBA (mensual desde 2016)."""
+    url = "https://infra.datos.gob.ar/catalog/sspm/dataset/150/distribution/150.1/download/valores-canasta-basica-alimentos-canasta-basica-total-mensual-2016.csv"
+    try:
+        r = SESSION.get(url, timeout=20)
+        r.raise_for_status()
+        df = pd.read_csv(io.StringIO(r.text))
+        df["fecha"] = pd.to_datetime(df.iloc[:, 0], errors="coerce")
+        for c in ["canasta_basica_alimentaria", "inversa_coeficiente_engel", "canasta_basica_total", "linea_indigencia", "linea_pobreza"]:
+            if c in df.columns:
+                df[c] = pd.to_numeric(df[c], errors="coerce")
+        df = df.dropna(subset=["fecha", "canasta_basica_alimentaria", "canasta_basica_total"]).sort_values("fecha").reset_index(drop=True)
+        # Si linea_indigencia / linea_pobreza (Hogar 4 integrantes = 3,09 adultos equivalentes) tuviera algún nulo, calcular
+        if "linea_indigencia" not in df.columns or df["linea_indigencia"].isna().all():
+            df["linea_indigencia"] = df["canasta_basica_alimentaria"] * 3.09
+        if "linea_pobreza" not in df.columns or df["linea_pobreza"].isna().all():
+            df["linea_pobreza"] = df["canasta_basica_total"] * 3.09
+        df["cba_m"] = df["canasta_basica_alimentaria"].pct_change(fill_method=None) * 100.0
+        df["cba_ia"] = df["canasta_basica_alimentaria"].pct_change(12, fill_method=None) * 100.0
+        df["cbt_m"] = df["canasta_basica_total"].pct_change(fill_method=None) * 100.0
+        df["cbt_ia"] = df["canasta_basica_total"].pct_change(12, fill_method=None) * 100.0
+        return df
+    except Exception:
+        return pd.DataFrame()
 
 @st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
 def cargar_ipc_general():
@@ -933,7 +972,7 @@ def cargar_bcra_multi(ids_tuple, desde="2020-01-01"):
 def cargar_tc_mayorista():
     """Tipo de Cambio Mayorista de Referencia Com. A 3500 (BCRA ID 5)."""
     try:
-        df_tc = cargar_bcra_serie(5, desde="2020-01-01")
+        df_tc = cargar_bcra_serie(5, desde="2016-01-01")
         ult_tc = float(df_tc.iloc[-1]["valor"]) if not df_tc.empty else None
         return df_tc, ult_tc
     except Exception:
@@ -1304,4 +1343,240 @@ def cargar_deuda_mecon_oficial():
             columns={"pesos_total": "Pesos_USD_M", "me_total": "Dolares_USD_M"}
         )
     return {"vencimientos": pd.DataFrame(), "stock_moneda": stock, "url_fuente": d["url_fuente"]}
+
+# ------------------------------------------------------------------
+# 8. INDUSTRIA (UCII / RAMAS), CONSTRUCCIÓN (INSUMOS), EMPLEO SIPA, EMPRESAS Y SALARIOS
+# ------------------------------------------------------------------
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_ucii_industria():
+    """Utilización de la Capacidad Instalada en la Industria (UCII — INDEC, % mensual general y por bloques)."""
+    url = "https://infra.datos.gob.ar/catalog/sspm/dataset/31/distribution/31.3/download/utilizacion-capacidad-instalada-industria-valores-mensuales-base-2004.csv"
+    nombres = {
+        "ucii_nivel_general": "Nivel General",
+        "ucii_refinacion_petroleo": "Refinación de petróleo",
+        "ucii_industrias_metalicas_basicas": "Industrias metálicas básicas",
+        "ucii_papel_carton": "Papel y cartón",
+        "ucii_productos_alimenticios_bebidas": "Alimentos y bebidas",
+        "ucii_sustancias_productos_quimicos": "Sustancias y prod. químicos",
+        "ucii_minerales_no_metalicos": "Minerales no metálicos",
+        "ucii_edicion_impresion": "Edición e impresión",
+        "ucii_vehiculosautomotores": "Industria automotriz",
+        "ucii_productos_tabaco": "Productos del tabaco",
+        "ucii_metalmecanica_no_industria_automotriz": "Metalmecánica (excl. automotriz)",
+        "ucii_caucho_plastico": "Caucho y plástico",
+        "ucii_productos_textiles": "Productos textiles",
+    }
+    try:
+        r = SESSION.get(url, timeout=20)
+        r.raise_for_status()
+        df = pd.read_csv(io.StringIO(r.text))
+        out = pd.DataFrame({"fecha": pd.to_datetime(df.iloc[:, 0], errors="coerce")})
+        for col_raw, nom in nombres.items():
+            if col_raw in df.columns:
+                out[nom] = pd.to_numeric(df[col_raw], errors="coerce")
+        return out.dropna(subset=["fecha", "Nivel General"]).sort_values("fecha").reset_index(drop=True)
+    except Exception:
+        return pd.DataFrame()
+
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_ipi_sectores():
+    """Las 16 grandes divisiones manufactureras del IPI (INDEC — dataset 453.2)."""
+    url = "https://infra.datos.gob.ar/catalog/sspm/dataset/453/distribution/453.2/download/ipi-manufacturero-sectores.csv"
+    divisiones = {
+        "alimentos_bebidas": "Alimentos y bebidas",
+        "productos_tabaco": "Productos de tabaco",
+        "productos_textiles": "Productos textiles",
+        "prendas_vestir_cuero_calzado": "Prendas de vestir, cuero y calzado",
+        "madera_papel_edicion_impresion": "Madera, papel, edición e impresión",
+        "refinacion_petroleo_coque_combustible_nuclear": "Refinación de petróleo",
+        "sustancias_productos_quimicos": "Sustancias y productos químicos",
+        "productos_caucho_plastico": "Caucho y plástico",
+        "productos_minerales_no_metalicos": "Minerales no metálicos",
+        "industrias_metalicas_basicas": "Industrias metálicas básicas",
+        "productos_metal": "Productos de metal",
+        "maquinaria_equipo": "Maquinaria y equipo",
+        "otros_equipos_aparatos_instrumentos": "Otros equipos e instrumentos",
+        "vehiculos_automotores_carrocerias_remolques_autopartes": "Vehículos automotores y autopartes",
+        "otro_equipo_de_transporte": "Otro equipo de transporte",
+        "muebles_colchones_otras_industrias_manufactureras": "Muebles y otras industrias",
+    }
+    try:
+        r = SESSION.get(url, timeout=20)
+        r.raise_for_status()
+        df = pd.read_csv(io.StringIO(r.text))
+        out = pd.DataFrame({"fecha": pd.to_datetime(df.iloc[:, 0], errors="coerce")})
+        for col_raw, nom in divisiones.items():
+            if col_raw in df.columns:
+                out[nom] = pd.to_numeric(df[col_raw], errors="coerce")
+        return out.dropna(subset=["fecha"]).sort_values("fecha").reset_index(drop=True)
+    except Exception:
+        return pd.DataFrame()
+
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_isac_insumos():
+    """Despachos mensuales de insumos para la construcción (ISAC — INDEC, dataset 33.4)."""
+    url = "https://infra.datos.gob.ar/catalog/sspm/dataset/33/distribution/33.4/download/indicador-sintetico-actividad-construccion-insumos-serie-sin-estacionalidad.csv"
+    insumos = {
+        "isac_cemento_portland": "Cemento portland",
+        "isac_hierro_redondo_y_aceros_para_la_construccion": "Hierro redondo y aceros",
+        "isac_hormigon_elaborado": "Hormigón elaborado",
+        "isac_asfalto": "Asfalto",
+        "isac_ladrillos_huecos": "Ladrillos huecos",
+        "isac_pinturas_para_construccion": "Pinturas para construcción",
+        "isac_placas_de_yeso": "Placas de yeso",
+        "isac_pisos_y_revestimientos_ceramicos": "Pisos y revestimientos cerámicos",
+        "isac_articulos_sanitarios_de_ceramica": "Artículos sanitarios de cerámica",
+        "isac_cales": "Cales",
+        "isac_yeso": "Yeso",
+        "isac_mosaicos_graniticos_y_calcareos": "Mosaicos graníticos y calcáreos",
+        "isac_resto": "Resto de insumos (tubos, vidrio, etc.)",
+    }
+    try:
+        r = SESSION.get(url, timeout=20)
+        r.raise_for_status()
+        df = pd.read_csv(io.StringIO(r.text))
+        out = pd.DataFrame({"fecha": pd.to_datetime(df.iloc[:, 0], errors="coerce")})
+        for col_raw, nom in insumos.items():
+            if col_raw in df.columns:
+                out[nom] = pd.to_numeric(df[col_raw], errors="coerce")
+        return out.dropna(subset=["fecha"]).sort_values("fecha").reset_index(drop=True)
+    except Exception:
+        return pd.DataFrame()
+
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_empleo_sipa_modalidad():
+    """Trabajadores registrados en Argentina por modalidad ocupacional (SIPA — miles de personas, dataset 151.1)."""
+    url = "https://infra.datos.gob.ar/catalog/sspm/dataset/151/distribution/151.1/download/trabajadores-registrados-modalidad-ocupacional-principal-mensual-total-pais-miles-base-2012.csv"
+    try:
+        r = SESSION.get(url, timeout=20)
+        r.raise_for_status()
+        df = pd.read_csv(io.StringIO(r.text))
+        df["fecha"] = pd.to_datetime(df.iloc[:, 0], errors="coerce")
+        for c in df.columns[1:]:
+            if c != "fecha":
+                df[c] = pd.to_numeric(df[c], errors="coerce")
+        return df.dropna(subset=["fecha", "total_sin_estac"]).sort_values("fecha").reset_index(drop=True)
+    except Exception:
+        return pd.DataFrame()
+
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_empleo_sipa_ramas():
+    """Asalariados registrados del sector privado por rama de actividad (SIPA — miles de puestos, dataset 152.1)."""
+    url = "https://infra.datos.gob.ar/catalog/sspm/dataset/152/distribution/152.1/download/asalariados-registrados-sector-privado-segun-rama-actividad-ocupacion-mensual-base-2009.csv"
+    ramas = {
+        "comercio_reparaciones_sin_est": "Comercio y reparaciones",
+        "industrias_manufactureras_sin_est": "Industria manufacturera",
+        "actividades_inmobiliarias_empresariales_alquiler_sin_est": "Servicios empresariales e inmobiliarios",
+        "transporte_almacen_comunicacion_sin_est": "Transporte y comunicaciones",
+        "ensenanza_sin_est": "Enseñanza privada",
+        "construccion_sin_est": "Construcción",
+        "servicios_comunitarios_sociales_personales_sin_est": "Servicios comunitarios y personales",
+        "servicios_sociales_salud_sin_est": "Salud privada",
+        "agricultura_ganaderia_caza_silvicultura_sin_est": "Agricultura y ganadería",
+        "hoteles_restaurantes_sin_est": "Hoteles y restaurantes",
+        "intermediacion_financiera_sin_est": "Intermediación financiera",
+        "explotacion_minas_canteras_sin_est": "Minería, petróleo y gas",
+        "suministro_electricidad_gas_agua_sin_est": "Electricidad, gas y agua",
+        "pesca_sin_est": "Pesca",
+    }
+    try:
+        r = SESSION.get(url, timeout=20)
+        r.raise_for_status()
+        df = pd.read_csv(io.StringIO(r.text))
+        out = pd.DataFrame({"fecha": pd.to_datetime(df.iloc[:, 0], errors="coerce")})
+        for col_raw, nom in ramas.items():
+            if col_raw in df.columns:
+                out[nom] = pd.to_numeric(df[col_raw], errors="coerce")
+        if "total_sin_est" in df.columns:
+            out["Total Privado"] = pd.to_numeric(df["total_sin_est"], errors="coerce")
+        return out.dropna(subset=["fecha"]).sort_values("fecha").reset_index(drop=True)
+    except Exception:
+        return pd.DataFrame()
+
+def _parse_tabla_oede_empresas(raw):
+    filas = []
+    for i in range(4, len(raw)):
+        s_per = str(raw.iloc[i, 0]).strip() if pd.notna(raw.iloc[i, 0]) else ""
+        m = re.search(r"([1-4])\D*trim\D*(19\d{2}|20\d{2})", norm(s_per))
+        if not m:
+            continue
+        q, yr = int(m.group(1)), int(m.group(2))
+        dt = pd.Timestamp(yr, (q - 1) * 3 + 1, 1)
+        aperturas = pd.to_numeric(raw.iloc[i, 1], errors="coerce")
+        cierres = pd.to_numeric(raw.iloc[i, 6], errors="coerce")
+        neto = pd.to_numeric(raw.iloc[i, 8], errors="coerce")
+        activas = pd.to_numeric(raw.iloc[i, 9], errors="coerce")
+        if pd.notna(activas) and activas > 100000:
+            filas.append({
+                "fecha": dt,
+                "aperturas": float(aperturas) if pd.notna(aperturas) else np.nan,
+                "cierres": float(cierres) if pd.notna(cierres) else np.nan,
+                "cambio_neto": float(neto) if pd.notna(neto) else (float(aperturas - cierres) if pd.notna(aperturas) and pd.notna(cierres) else np.nan),
+                "empresas_activas": float(activas),
+            })
+    return pd.DataFrame(filas).drop_duplicates("fecha").sort_values("fecha").reset_index(drop=True) if filas else pd.DataFrame()
+
+@st.cache_data(ttl=TTL_TRIMESTRAL, show_spinner=False)
+def cargar_empresas_oede():
+    """Demografía de Empresas Empleadoras (OEDE / ARCA — Secretaría de Trabajo): Total activas, Aperturas, Cierres y Cambio Neto."""
+    url_pag = "https://www.argentina.gob.ar/trabajo/estadisticas/oede-estadisticas-nacionales"
+    urls_xls = []
+    try:
+        rp = SESSION.get(url_pag, verify=False, timeout=15)
+        if rp.status_code == 200:
+            soup = BeautifulSoup(rp.text, "html.parser")
+            for a in soup.find_all("a", href=True):
+                h = a["href"].strip().replace("blank:#", "")
+                if "flujos_de_creacion_y_destruccion_de_empleo" in h.lower() and ".xls" in h.lower():
+                    urls_xls.append(urljoin("https://www.argentina.gob.ar", h))
+    except Exception:
+        pass
+    urls_xls.append("https://www.argentina.gob.ar/sites/default/files/flujos_de_creacion_y_destruccion_de_empleo_3.xlsx")
+
+    for u in list(dict.fromkeys(urls_xls)):
+        try:
+            rx = SESSION.get(u, verify=False, timeout=25)
+            if rx.status_code != 200 or len(rx.content) < 20000:
+                continue
+            xls = pd.ExcelFile(io.BytesIO(rx.content))
+            df_des = _parse_tabla_oede_empresas(pd.read_excel(xls, sheet_name="T5", header=None)) if "T5" in xls.sheet_names else pd.DataFrame()
+            df_orig = _parse_tabla_oede_empresas(pd.read_excel(xls, sheet_name="T4", header=None)) if "T4" in xls.sheet_names else pd.DataFrame()
+            if not df_des.empty or not df_orig.empty:
+                return {"desest": df_des, "original": df_orig, "url_fuente": u}
+        except Exception:
+            continue
+    return {"desest": pd.DataFrame(), "original": pd.DataFrame(), "url_fuente": None}
+
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_salarios_indec_ripte():
+    """Índice de Salarios INDEC (Privado Reg., Público, No Reg. e Índice General) + RIPTE mensual en pesos."""
+    url_sal = "https://infra.datos.gob.ar/catalog/sspm/dataset/149/distribution/149.1/download/indice-salarios-periodicidad-mensual-base-octubre-2016.csv"
+    url_rip = "https://infra.datos.gob.ar/catalog/sspm/dataset/158/distribution/158.1/download/remuneracion-imponible-promedio-trabajadores-estables-ripte-total-pais-pesos-serie-mensual.csv"
+    df_sal, df_rip = pd.DataFrame(), pd.DataFrame()
+    try:
+        rs = SESSION.get(url_sal, timeout=20)
+        if rs.status_code == 200:
+            ds = pd.read_csv(io.StringIO(rs.text))
+            df_sal = pd.DataFrame({
+                "fecha": pd.to_datetime(ds.iloc[:, 0], errors="coerce"),
+                "general": pd.to_numeric(ds.get("indice_salarios"), errors="coerce"),
+                "registrado": pd.to_numeric(ds.get("indice_salarios_registrado"), errors="coerce"),
+                "privado_reg": pd.to_numeric(ds.get("indice_salarios_registrado_sector_privado"), errors="coerce"),
+                "publico": pd.to_numeric(ds.get("indice_salarios_registrado_sector_publico"), errors="coerce"),
+                "no_registrado": pd.to_numeric(ds.get("indice_salarios_no_registrado_sector_privado"), errors="coerce"),
+            }).dropna(subset=["fecha", "general"]).sort_values("fecha").reset_index(drop=True)
+    except Exception:
+        pass
+    try:
+        rr = SESSION.get(url_rip, timeout=20)
+        if rr.status_code == 200:
+            dr = pd.read_csv(io.StringIO(rr.text))
+            df_rip = pd.DataFrame({
+                "fecha": pd.to_datetime(dr.iloc[:, 0], errors="coerce"),
+                "ripte": pd.to_numeric(dr.iloc[:, 1], errors="coerce"),
+            }).dropna(subset=["fecha", "ripte"]).sort_values("fecha").reset_index(drop=True)
+    except Exception:
+        pass
+    return df_sal, df_rip
+
 
