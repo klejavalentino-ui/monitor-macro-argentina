@@ -9,31 +9,41 @@ import plotly.express as px
 import plotly.graph_objects as go
 
 from utils import (
-    HEADERS, URL_SEARCH_DG, TTL_MENSUAL, AZUL, MARINO, TERRACOTA, OCRE, VERDE, GRIS,
-    norm, fmt_ar, fmt_mes_es, a_num_smart, estilizar_fig,
-    cargar_datos_gob, _scrapear_links_excel
+    HEADERS, SESSION, TTL_MENSUAL, AZUL, MARINO, TERRACOTA, OCRE, VERDE, GRIS,
+    norm, fmt_ar, fmt_mes_es, obtener_rango_fechas, a_num_smart, estilizar_fig,
+    cargar_bcra_serie, _scrapear_links_excel
 )
 
 st.header("Expectativas de Mercado (REM — BCRA)")
-st.caption("Fuente oficial: Banco Central de la República Argentina — Relevamiento de Expectativas de Mercado (Mediana y Top 10)")
+st.caption("Elaboración: Valentino Kleja  ·  Fuente oficial: Banco Central de la República Argentina — Relevamiento de Expectativas de Mercado")
 
 URL_REM_HIST = "https://www.bcra.gob.ar/archivos/Pdfs/PublicacionesEstadisticas/informes/relevamiento-expectativas-mercado-historico.xlsx"
 URL_REM_WEB = "https://www.bcra.gob.ar/relevamiento-expectativas-mercado-rem/"
+URL_REM_CSV_430 = "https://infra.datos.gob.ar/catalog/sspm/dataset/430/distribution/430.1/download/relevamiento-expectativas-mercado-rem.csv"
 
 @st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
 def cargar_rem_bcra():
-    """Descarga la base oficial de resultados del REM del BCRA (Excel histórico o último mensual)."""
+    """Intenta descargar el Excel oficial del REM con timeout corto para no bloquear cuando www.bcra.gob.ar filtra IPs cloud."""
     urls = [URL_REM_HIST]
+    host_accesible = False
     try:
-        for u, txt in _scrapear_links_excel(URL_REM_WEB, ["rem", "expectativas", "resultados", "historico"]):
-            if ".xls" in u.lower() and u not in urls:
-                urls.append(u)
+        r0 = SESSION.get(URL_REM_HIST, verify=False, timeout=(4, 8))
+        host_accesible = True
+        respuestas = [(URL_REM_HIST, r0)]
     except Exception:
-        pass
+        respuestas = []
 
-    for url in urls:
+    if host_accesible and (not respuestas or respuestas[0][1].status_code != 200):
         try:
-            r = requests.get(url, headers=HEADERS, verify=False, timeout=45)
+            for u, _ in _scrapear_links_excel(URL_REM_WEB, ["rem", "expectativas", "resultados", "historico"]):
+                if ".xls" in u.lower() and u not in urls:
+                    rx = SESSION.get(u, verify=False, timeout=(4, 10))
+                    respuestas.append((u, rx))
+        except Exception:
+            pass
+
+    for _, r in respuestas:
+        try:
             if r.status_code != 200:
                 continue
             xls = pd.ExcelFile(io.BytesIO(r.content))
@@ -45,7 +55,6 @@ def cargar_rem_bcra():
                 raw = pd.read_excel(xls, sheet_name=hoja, header=None)
                 if raw.shape[0] < 10 or raw.shape[1] < 5:
                     continue
-                # Buscar fila de encabezados de la Base de Datos Completa del REM
                 hdr_idx = None
                 for i in range(min(15, len(raw))):
                     vals = [norm(v) for v in raw.iloc[i].tolist()]
@@ -89,28 +98,27 @@ def cargar_rem_bcra():
             continue
     return pd.DataFrame()
 
-@st.cache_data(ttl=7200)
-def cargar_rem_respaldo_dg():
-    """Respaldo oficial desde la API de Series de Tiempo de datos.gob.ar (REM BCRA)."""
+@st.cache_data(ttl=TTL_MENSUAL, show_spinner=False)
+def cargar_rem_api_directo():
+    """Carga rápida vía API oficial del BCRA v4.0 (ID 29) + dataset oficial REM 430.1 de datos.gob.ar."""
+    df_12m = pd.DataFrame()
+    df_430 = pd.DataFrame()
     try:
-        r = requests.get(URL_SEARCH_DG, params={"q": "REM expectativas inflacion mediana", "limit": 30}, headers=HEADERS, timeout=25)
-        if r.status_code != 200:
-            return pd.DataFrame()
-        cands = []
-        for it in r.json().get("data", []):
-            fld = it.get("field") or {}
-            d = norm(fld.get("description", ""))
-            if "rem" in d and "mediana" in d and ("inflacion" in d or "ipc" in d or "pib" in d or "tipo de cambio" in d):
-                cands.append((fld.get("id"), fld.get("description"), str(fld.get("time_index_end", ""))[:10]))
-        cands = sorted(cands, key=lambda x: x[2], reverse=True)[:4]
-        if not cands:
-            return pd.DataFrame()
-        ids_str = ",".join(c[0] for c in cands)
-        df = cargar_datos_gob(ids_str, start_date="2022-01-01")
-        df.columns = ["fecha"] + [c[1][:45] for c in cands]
-        return df
+        df_12m = cargar_bcra_serie(29, desde="2020-01-01")
     except Exception:
-        return pd.DataFrame()
+        pass
+    try:
+        r = SESSION.get(URL_REM_CSV_430, timeout=15)
+        if r.status_code == 200:
+            d = pd.read_csv(io.StringIO(r.text))
+            d["fecha"] = pd.to_datetime(d.iloc[:, 0], errors="coerce")
+            for c in d.columns[1:]:
+                if c != "fecha":
+                    d[c] = pd.to_numeric(d[c], errors="coerce")
+            df_430 = d.dropna(subset=["fecha"]).sort_values("fecha").reset_index(drop=True)
+    except Exception:
+        pass
+    return df_12m, df_430
 
 def _parse_periodo_rem(val):
     if pd.isna(val):
@@ -272,14 +280,52 @@ if not df_rem.empty:
     st.dataframe(tabla_rem, use_container_width=True, hide_index=True)
 
 else:
-    df_rem_dg = cargar_rem_respaldo_dg()
-    if not df_rem_dg.empty:
-        st.info("Mostrando series históricas de expectativas REM vía datos.gob.ar mientras el archivo Excel del BCRA responde.")
-        fig_fb = px.line(df_rem_dg, x="fecha", y=df_rem_dg.columns[1:].tolist(), title="Expectativas de Mercado (REM — BCRA)")
-        estilizar_fig(fig_fb, titulo_x="Período (Mes/Año)", titulo_y="Valor esperado", dec_hover=2)
-        st.plotly_chart(fig_fb, use_container_width=True)
+    f_ini, f_fin_limite = obtener_rango_fechas()
+    df_12m, df_430 = cargar_rem_api_directo()
+    if not df_12m.empty or not df_430.empty:
+        k1, k2, k3, k4 = st.columns(4)
+        if not df_12m.empty:
+            u12 = df_12m.iloc[-1]
+            k1.metric("Último corte API BCRA", fmt_mes_es(u12["fecha"]))
+            k2.metric("Inflación esperada próx. 12M (REM)", f"{fmt_ar(u12['valor'], 1)}%")
+        if not df_430.empty:
+            u4 = df_430.iloc[-1]
+            k3.metric("IPC mensual esperado (t)", f"{fmt_ar(u4.get('rem_ipc_nac_var_mensual_t'), 1)}%" if pd.notna(u4.get("rem_ipc_nac_var_mensual_t")) else "—")
+            k4.metric("IPC esperado 2026 / 2027 (i.a.)", f"{fmt_ar(u4.get('rem_ipc_nac_var_ia_2026'), 1)}% / {fmt_ar(u4.get('rem_ipc_nac_var_ia_2027'), 1)}%")
+
+        col_fb1, col_fb2 = st.columns(2)
+        with col_fb1:
+            if not df_12m.empty:
+                d12_f = df_12m[(df_12m["fecha"] >= f_ini) & (df_12m["fecha"] <= f_fin_limite)]
+                if d12_f.empty:
+                    d12_f = df_12m.tail(24)
+                fig_12 = go.Figure(go.Scatter(
+                    x=d12_f["fecha"], y=d12_f["valor"],
+                    name="Mediana IPC próx. 12M (%)", mode="lines+markers",
+                    line=dict(color=MARINO, width=2.6)
+                ))
+                fig_12 = estilizar_fig(fig_12, titulo_y="% interanual esperado", zoom_y=True, dec_hover=1, sufijo_y="%", fuente="BCRA API v4.0 (REM)")
+                fig_12.update_layout(title="Inflación Esperada Próximos 12 Meses — Mediana REM (%)")
+                st.plotly_chart(fig_12, use_container_width=True)
+
+        with col_fb2:
+            if not df_430.empty:
+                u4 = df_430.iloc[-1]
+                cols_t = [f"rem_ipc_nac_var_mensual_t{'' if k == 0 else f'_{k}'}" for k in range(7)]
+                cols_n = [f"rem_ipc_nac_nucleo_var_mensual_t{'' if k == 0 else f'_{k}'}" for k in range(7)]
+                etqs = [f"t+{k}" if k > 0 else "Mes t" for k in range(7)]
+                vals_g = [u4.get(c) for c in cols_t]
+                vals_n = [u4.get(c) for c in cols_n]
+                if any(pd.notna(v) for v in vals_g):
+                    fig_s = go.Figure()
+                    fig_s.add_trace(go.Bar(x=etqs, y=vals_g, name="IPC Nivel General (%)", marker_color=AZUL))
+                    if any(pd.notna(v) for v in vals_n):
+                        fig_s.add_trace(go.Scatter(x=etqs, y=vals_n, name="IPC Núcleo (%)", mode="lines+markers", line=dict(color=TERRACOTA, width=2.4)))
+                    fig_s = estilizar_fig(fig_s, titulo_x="Horizonte mensual", titulo_y="% mensual", es_fecha=False, dec_hover=1, sufijo_y="%", fuente="BCRA / datos.gob.ar (REM)")
+                    fig_s.update_layout(title=f"Sendero Mensual Esperado del IPC — Relevamiento {fmt_mes_es(u4['fecha'])}")
+                    st.plotly_chart(fig_s, use_container_width=True)
     else:
-        st.info("La base oficial del REM en bcra.gob.ar no respondió en esta consulta. Probá pulsar 'Actualizar datos' en unos minutos.")
+        st.info("La base oficial del REM no respondió en esta consulta. Probá pulsar 'Actualizar' en unos minutos.")
 
 with st.expander("¿Qué es el REM del BCRA y quiénes son el Top 10?"):
     st.markdown(
